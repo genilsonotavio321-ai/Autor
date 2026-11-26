@@ -462,3 +462,28 @@ export interface Setting {
   key: string;
   value: Json;
 }
+
+/** Achado do motor de escrita (schema v11). */
+export interface EngineFinding {
+  id: string;
+  projectId: string;
+  chapterId: string;
+  type: string;
+  severity: string;
+  from: number;
+  to: number;
+  message: string;
+  suppressedAt?: string;
+  createdAt: string;
+}
+
+/** Regra de cânon — global ao projeto ou local a capítulo + posição. */
+export interface CanonRule {
+  id: string;
+  projectId: string;
+  scope: "project" | "chapter";
+  key: string;
+  value: string;
+  chapterId?: string;
+  createdAt: string;
+}

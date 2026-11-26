@@ -2,7 +2,7 @@
 
 import type { Content } from "@tiptap/core";
 import type { Editor } from "@tiptap/react";
-import { ArrowLeft, PanelRightOpen } from "lucide-react";
+import { ArrowLeft, Eye, PanelRightOpen } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 
@@ -93,6 +93,7 @@ export function EditorPage({ chapterId }: { chapterId: string }) {
   const [shareOpen, setShareOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [revealGrifar, setRevealGrifar] = useState(false);
+  const [enginePanelHidden, setEnginePanelHidden] = useState(false);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const [bookmarkDocSize, setBookmarkDocSize] = useState<number | null>(null);
   const [canUndo, setCanUndo] = useState(false);
@@ -143,6 +144,11 @@ export function EditorPage({ chapterId }: { chapterId: string }) {
     null,
   );
   const imageInputRef = useRef<HTMLInputElement>(null);
+
+  // O painel do motor volta à posição padrão ao trocar de capítulo.
+  useEffect(() => {
+    setEnginePanelHidden(false);
+  }, [chapterId]);
 
   // Load chapter (and remember its content for auto-versioning).
   useEffect(() => {
@@ -542,7 +548,7 @@ export function EditorPage({ chapterId }: { chapterId: string }) {
           className="h-auto min-w-0 flex-1 rounded-none border-0 border-b border-transparent bg-transparent px-12 py-1 text-center font-serif text-[2.1rem] font-medium tracking-[-0.015em] shadow-none focus-visible:border-border focus-visible:ring-0 dark:bg-transparent md:text-[2.6rem]"
           aria-label="Título do capítulo"
         />
-        <div className="absolute top-1 right-0 z-10 flex shrink-0 items-center gap-1.5">
+        <div className="absolute top-1 right-0 z-10 flex shrink-0 flex-col items-end gap-1">
           {/* O botão de expandir entra deslizando pela borda direita. */}
           <div className="size-9 shrink-0 overflow-hidden">
             <Button
@@ -565,6 +571,32 @@ export function EditorPage({ chapterId }: { chapterId: string }) {
               <PanelRightOpen aria-hidden />
             </Button>
           </div>
+          {/* Restaura o painel do motor, logo abaixo do expandir. */}
+          <div className="size-9 shrink-0 overflow-hidden">
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              className={cn(
+                "rounded-full transition-[translate,opacity,visibility] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                enginePanelHidden
+                  ? "translate-x-0 opacity-100"
+                  : "pointer-events-none translate-x-10 opacity-0",
+              )}
+              style={{
+                visibility: enginePanelHidden ? "visible" : "hidden",
+                transitionDelay: enginePanelHidden
+                  ? "0ms, 0ms, 0ms"
+                  : "0ms, 0ms, 300ms",
+              }}
+              aria-label="Mostrar achados do motor"
+              aria-hidden={!enginePanelHidden}
+              tabIndex={enginePanelHidden ? 0 : -1}
+              onClick={() => setEnginePanelHidden(false)}
+            >
+              <Eye aria-hidden />
+            </Button>
+          </div>
         </div>
       </div>
       <div aria-hidden className="hairline mt-3" />
@@ -580,6 +612,7 @@ export function EditorPage({ chapterId }: { chapterId: string }) {
         }}
       >
         <TiptapEditor
+          key={chapterId}
           content={chapter.content}
           mentions={mentionEntities}
           onOpenMention={openMention}
@@ -592,6 +625,11 @@ export function EditorPage({ chapterId }: { chapterId: string }) {
           revealGrifar={revealGrifar}
           reviewOpen={reviewOpen}
           onReviewOpenChange={setReviewOpen}
+          projectId={chapter.projectId}
+          chapterId={chapterId}
+          chapterTitle={title}
+          enginePanelHidden={enginePanelHidden}
+          onEnginePanelHiddenChange={setEnginePanelHidden}
         />
       </div>
 

@@ -658,6 +658,53 @@ html[data-animations="off"] ::view-transition-new(page) {
   box-shadow: 0 0 0 1.5px oklch(0.75 0.16 65);
 }
 
+/* Motor de escrita: sublinhado decorativo + ghost clicável. */
+.tiptap .ProseMirror .engine-finding {
+  text-decoration: underline dotted oklch(0.62 0.16 45);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+  cursor: help;
+}
+
+.tiptap .ProseMirror .engine-finding-info {
+  text-decoration-color: oklch(0.55 0.1 250);
+}
+
+.tiptap .ProseMirror .engine-finding-warning {
+  text-decoration-color: oklch(0.62 0.16 75);
+}
+
+.tiptap .ProseMirror .engine-finding-error {
+  text-decoration-color: oklch(0.58 0.2 25);
+}
+
+.dark .tiptap .ProseMirror .engine-finding {
+  text-decoration-color: oklch(0.78 0.14 75);
+}
+
+.tiptap .ProseMirror .engine-ghost {
+  display: inline-flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  margin: -12px 2px;
+  padding: 4px 8px;
+  border: 1px dashed oklch(0.6 0.12 250);
+  border-radius: 6px;
+  background: oklch(0.96 0.03 250 / 0.75);
+  color: oklch(0.4 0.1 250);
+  font: inherit;
+  line-height: 1.1;
+  vertical-align: middle;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dark .tiptap .ProseMirror .engine-ghost {
+  background: oklch(0.32 0.04 250 / 0.8);
+  color: oklch(0.85 0.08 250);
+}
+
 /* Corpo rico do card do canvas (display do `doc` do Tiptap) — compacto */
 .card-doc h1 {
   @apply mt-2 mb-1 text-base font-semibold;

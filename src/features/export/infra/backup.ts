@@ -47,6 +47,8 @@ const REQUIRED_STRING_FIELDS: Record<string, readonly string[]> = {
   versions: ["entityType", "entityId"],
   folders: ["projectId", "kind"],
   bookmarks: ["projectId", "chapterId"],
+  engineFindings: ["projectId", "chapterId", "type", "severity", "message"],
+  canonRules: ["projectId", "scope", "key", "value"],
 };
 
 /**

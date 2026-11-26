@@ -148,6 +148,16 @@ interface UiState {
   canvasButtonsHidden: boolean;
   /** Tempo que um item fica na lixeira antes de ser apagado de vez. */
   trashRetentionMs: number;
+  /** Motor de escrita: detecção determinística e ghost por recombinação. */
+  engineEnabled: boolean;
+  engineFindingsVisible: boolean;
+  ghostEnabled: boolean;
+  /** Idioma por capítulo; ausência = detecção automática com fallback pt-BR. */
+  engineLanguageOverrides: Record<string, "pt-BR" | "en">;
+  setEngineEnabled: (enabled: boolean) => void;
+  setEngineFindingsVisible: (visible: boolean) => void;
+  setGhostEnabled: (enabled: boolean) => void;
+  setEngineLanguageOverride: (chapterId: string, language?: "pt-BR" | "en") => void;
   setCanvasButtonsHidden: (enabled: boolean) => void;
   setTrashRetentionMs: (value: number) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
@@ -250,6 +260,20 @@ export const useUiStore = create<UiState>()(
       unblockCloseOnSave: true,
       canvasButtonsHidden: false,
       trashRetentionMs: DEFAULT_TRASH_RETENTION_MS,
+      engineEnabled: true,
+      engineFindingsVisible: true,
+      ghostEnabled: true,
+      engineLanguageOverrides: {},
+      setEngineEnabled: (enabled) => set({ engineEnabled: enabled }),
+      setEngineFindingsVisible: (visible) => set({ engineFindingsVisible: visible }),
+      setGhostEnabled: (enabled) => set({ ghostEnabled: enabled }),
+      setEngineLanguageOverride: (chapterId, language) =>
+        set((state) => {
+          const overrides = { ...state.engineLanguageOverrides };
+          if (language) overrides[chapterId] = language;
+          else delete overrides[chapterId];
+          return { engineLanguageOverrides: overrides };
+        }),
       setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
       toggleSidebar: () =>
         set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
@@ -380,6 +404,10 @@ export const useUiStore = create<UiState>()(
         unblockCloseOnSave: state.unblockCloseOnSave,
         canvasButtonsHidden: state.canvasButtonsHidden,
         trashRetentionMs: state.trashRetentionMs,
+        engineEnabled: state.engineEnabled,
+        engineFindingsVisible: state.engineFindingsVisible,
+        ghostEnabled: state.ghostEnabled,
+        engineLanguageOverrides: state.engineLanguageOverrides,
       }),
     },
   ),

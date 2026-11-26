@@ -17,6 +17,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
+import type { Finding } from "@/features/engine/domain/types";
+import type { EngineReport } from "@/features/engine/domain/report";
+import { MotorReviewTab } from "@/features/engine/ui/motor-review-tab";
 
 import { findRepeatedWords, type ReviewIssue } from "../domain/review";
 import {
@@ -36,6 +39,14 @@ interface ReviewDialogProps {
   editor: Editor | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  engineFindings?: Finding[];
+  engineReport?: EngineReport | null;
+  onEngineRefreshReport?: () => void;
+  onEngineGoTo?: (finding: Finding) => void;
+  onEngineIgnore?: (finding: Finding) => void;
+  engineLanguage?: "pt-BR" | "en";
+  engineLanguageOverride?: "pt-BR" | "en";
+  onEngineLanguageChange?: (language?: "pt-BR" | "en") => void;
 }
 
 /**
@@ -44,7 +55,20 @@ interface ReviewDialogProps {
  * Offsets come from the live doc, so fixing re-runs the scan to keep positions
  * valid.
  */
-export function ReviewDialog({ editor, open, onOpenChange }: ReviewDialogProps) {
+export function ReviewDialog({
+  editor,
+  open,
+  onOpenChange,
+  engineFindings = [],
+  engineReport = null,
+  onEngineRefreshReport,
+  onEngineGoTo,
+  onEngineIgnore,
+  engineLanguage = "pt-BR",
+  engineLanguageOverride,
+  onEngineLanguageChange,
+}: ReviewDialogProps) {
+  const [tab, setTab] = useState<"revisar" | "motor">("revisar");
   const [issues, setIssues] = useState<ReviewIssue[]>([]);
   const [find, setFind] = useState("");
   const [replaceWith, setReplaceWith] = useState("");
@@ -217,6 +241,39 @@ export function ReviewDialog({ editor, open, onOpenChange }: ReviewDialogProps) 
           </DialogDescription>
         </DialogHeader>
 
+        <div role="tablist" aria-label="Ferramentas de revisão" className="flex gap-1 border-b">
+          {(["revisar", "motor"] as const).map((name) => (
+            <button
+              key={name}
+              type="button"
+              role="tab"
+              aria-selected={tab === name}
+              onClick={() => setTab(name)}
+              className={cn(
+                "px-3 py-1.5 text-sm",
+                tab === name
+                  ? "border-b-2 border-foreground font-medium"
+                  : "text-muted-foreground",
+              )}
+            >
+              {name === "revisar" ? "Revisar" : "Motor"}
+            </button>
+          ))}
+        </div>
+
+        {tab === "motor" ? (
+          <MotorReviewTab
+            findings={engineFindings}
+            report={engineReport}
+            onRefreshReport={() => onEngineRefreshReport?.()}
+            onGoTo={(finding) => onEngineGoTo?.(finding)}
+            onIgnore={(finding) => void onEngineIgnore?.(finding)}
+            language={engineLanguage}
+            languageOverride={engineLanguageOverride}
+            onLanguageChange={onEngineLanguageChange}
+          />
+        ) : (
+          <>
         {issues.length > 0 && (
           <ul className="space-y-2">
             {issues.map((issue) => (
@@ -373,6 +430,8 @@ export function ReviewDialog({ editor, open, onOpenChange }: ReviewDialogProps) 
             </ul>
           )}
         </section>
+          </>
+        )}
       </DialogContent>
     </Dialog>
   );

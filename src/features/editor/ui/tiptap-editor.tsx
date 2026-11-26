@@ -12,6 +12,12 @@ import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { useEffect, useRef } from "react";
 
+import { useEngine } from "@/features/engine/application/use-engine";
+import {
+  EngineDecoration,
+  type EngineDecorationSettings,
+} from "@/features/engine/ui/engine-decoration";
+import { EngineSidebarSection } from "@/features/engine/ui/engine-sidebar-section";
 import { GrifarMark } from "@/features/editor/domain/grifar-mark";
 import { readImageAsDataUrl } from "@/features/editor/domain/image-file";
 import { ReviewDialog } from "@/features/editor/ui/review-dialog";
@@ -58,6 +64,13 @@ interface TiptapEditorProps {
   /** Diálogo de revisão, controlado pela página. */
   reviewOpen: boolean;
   onReviewOpenChange: (open: boolean) => void;
+  /** Motor: projeto/capítulo da âncora /write. */
+  projectId?: string | null;
+  chapterId?: string;
+  chapterTitle?: string;
+  /** Painel de achados deslizado para fora da página. */
+  enginePanelHidden?: boolean;
+  onEnginePanelHiddenChange?: (hidden: boolean) => void;
 }
 
 /** Arquivos de imagem de um DataTransfer (ignora todo o resto). */
@@ -102,6 +115,11 @@ export function TiptapEditor({
   revealGrifar = false,
   reviewOpen,
   onReviewOpenChange,
+  projectId = null,
+  chapterId = "",
+  chapterTitle = "",
+  enginePanelHidden = false,
+  onEnginePanelHiddenChange,
 }: TiptapEditorProps) {
   const mentionHighlightEnabled = useUiStore(
     (state) => state.mentionHighlightEnabled,
@@ -132,6 +150,15 @@ export function TiptapEditor({
       : "Ctrl+clique para abrir a ficha",
   };
 
+  // O motor é lido preguiçosamente pela extensão: o hook ainda não existe
+  // quando o editor é criado, mas no primeiro clique a ref já está preenchida.
+  const engineSettingsRef = useRef<EngineDecorationSettings>({
+    enabled: false,
+    ghostEnabled: false,
+    onAccept: () => undefined,
+    onDismiss: () => undefined,
+  });
+
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
@@ -150,6 +177,9 @@ export function TiptapEditor({
         getSettings: () => mentionSettingsRef.current,
       }),
       SearchHighlight,
+      EngineDecoration.configure({
+        getSettings: () => engineSettingsRef.current,
+      }),
       GrifarMark,
     ],
     content: content as Content,
@@ -198,6 +228,19 @@ export function TiptapEditor({
     onUpdate: ({ editor: current }) => onUpdate?.(current),
   });
 
+  const engine = useEngine({
+    editor,
+    projectId,
+    chapterId,
+    chapterTitle,
+  });
+  engineSettingsRef.current = {
+    enabled: engine.enabled,
+    ghostEnabled: engine.ghostEnabled,
+    onAccept: engine.acceptGhost,
+    onDismiss: engine.dismissGhost,
+  };
+
   useEffect(() => {
     if (editor) onReady?.(editor);
     // onReady is expected to be stable (useCallback) — runs once per instance.
@@ -237,10 +280,25 @@ export function TiptapEditor({
     <div className={revealGrifar ? "grifar-reveal" : undefined}>
       <EditorContent editor={editor} className="tiptap px-1" />
       <SelectionSidebar editor={editor} />
+      <EngineSidebarSection
+        findings={engine.findings}
+        hidden={enginePanelHidden}
+        onHiddenChange={(hidden) => onEnginePanelHiddenChange?.(hidden)}
+        onGoTo={engine.goToFinding}
+        onIgnore={(finding) => void engine.ignoreHere(finding)}
+      />
       <ReviewDialog
         editor={editor}
         open={reviewOpen}
         onOpenChange={onReviewOpenChange}
+        engineFindings={engine.findings}
+        engineReport={engine.report}
+        onEngineRefreshReport={() => void engine.refreshReport()}
+        onEngineGoTo={engine.goToFinding}
+        onEngineIgnore={engine.ignoreHere}
+        engineLanguage={engine.language}
+        engineLanguageOverride={engine.languageOverride}
+        onEngineLanguageChange={engine.setChapterLanguage}
       />
     </div>
   );

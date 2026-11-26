@@ -173,6 +173,25 @@ export const migrations: Migration[] = [
       }
     },
   },
+  {
+    version: 11,
+    description: "Motor de escrita: achados, regras de cânon e supressões locais",
+    upgrade: async (db) => {
+      // As tabelas novas começam vazias. Esta passagem só normaliza linhas
+      // escritas por uma versão intermediária; reexecutar não duplica nada.
+      const now = new Date().toISOString();
+      for (const finding of await db.engineFindings.toArray()) {
+        if (typeof finding.createdAt !== "string") {
+          await db.engineFindings.update(finding.id, { createdAt: now });
+        }
+      }
+      for (const rule of await db.canonRules.toArray()) {
+        if (!rule.scope || !rule.key) {
+          await db.canonRules.delete(rule.id);
+        }
+      }
+    },
+  },
 ];
 
 const DATA_VERSION_KEY = "dataVersion";
@@ -202,6 +221,8 @@ export const TABLE_NAMES = [
   "promptItems",
   "folders",
   "bookmarks",
+  "engineFindings",
+  "canonRules",
 ] as const;
 
 /** Full JSON dump of every table (used by the backup feature). */
@@ -228,6 +249,16 @@ async function writeDataVersion(
   await db.settings.put(existing);
 }
 
+/** Snapshot completo gravado antes de cada migração (chave por versão). */
+async function backupBeforeMigration(version: number): Promise<void> {
+  const db = getDatabase();
+  const dump = await dumpDatabase();
+  await db.settings.put({
+    key: `preMigrationBackup:${version}`,
+    value: JSON.stringify(dump),
+  });
+}
+
 /**
  * Applies pending data migrations. Each migration is atomic per project and
  * marks its version only after finishing, so a crash re-runs it safely.
@@ -244,6 +275,7 @@ export async function runMigrations(): Promise<string[]> {
 
   const applied: string[] = [];
   for (const migration of pending) {
+    await backupBeforeMigration(migration.version);
     await migration.upgrade(db);
     await writeDataVersion(db, migration.version);
     applied.push(migration.description);
