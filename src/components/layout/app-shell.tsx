@@ -83,6 +83,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   usePageTransition();
 
   const isEditor = pathname.startsWith("/write");
+  // Canvas é viewport fixo: o documento não rola nesta rota, senão o gesto de
+  // pan/zoom briga com o scroll da página no touch.
+  const isCanvas = pathname === "/canvas";
 
   const skipLink = (
     <a
@@ -119,23 +122,29 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <ActionBarProvider>
-      <div className="flex min-h-dvh w-full">
+      <div
+        className={
+          isCanvas
+            ? "flex h-dvh w-full overflow-hidden overscroll-none"
+            : "flex min-h-dvh w-full"
+        }
+      >
         <LoadingOverlay />
         {backgroundServices}
         <SearchDialog />
         {skipLink}
         <Sidebar collapsed={sidebarCollapsed} />
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <Topbar />
           <main
             id="main-content"
             className={
-              pathname === "/canvas"
-                ? "flex-1"
+              isCanvas
+                ? "min-h-0 flex-1 overflow-hidden"
                 : "flex-1 px-4 pt-4 pb-[calc(9rem+env(safe-area-inset-bottom))] md:px-8 md:py-8 md:pb-24"
             }
           >
-            {pathname === "/canvas" ? (
+            {isCanvas ? (
               children
             ) : (
               <div className="mx-auto w-full max-w-6xl">{children}</div>

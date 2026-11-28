@@ -73,9 +73,14 @@ export class DexieIdeaCardRepository implements IdeaCardRepository {
 
   async move(id: EntityId, x: number, y: number): Promise<void> {
     await ensureDbReady();
+    // Plano infinito: coordenada negativa é posição válida (à esquerda/acima
+    // da origem). Só descarta NaN/Infinity — arredonda a 1 casa para o arraste
+    // curto em zoom alto não sumir no inteiro.
+    const clean = (value: number) =>
+      Number.isFinite(value) ? Math.round(value * 10) / 10 : 0;
     await getDatabase().ideaCards.update(id, {
-      x: Math.max(0, Math.round(x)),
-      y: Math.max(0, Math.round(y)),
+      x: clean(x),
+      y: clean(y),
       updatedAt: nowIso(),
     });
   }

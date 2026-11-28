@@ -33,6 +33,12 @@ export type GestureConfig = GestureHandlers & {
    * evita drag acidental com a toolbar aberta. Alças passam false.
    */
   lockAfterHold?: boolean;
+  /**
+   * true (nodes): pointercancel/blur encerram o arraste com commit no último
+   * ponto conhecido. O navegador cancela toques o tempo todo (long-press,
+   * borda, região nativa) — descartar apagava o que o dedo já andou.
+   */
+  commitOnCancel?: boolean;
 };
 
 export type GestureTracker = {
@@ -48,9 +54,11 @@ export function createGestureTracker(config: GestureConfig): GestureTracker {
   const holdMs = config.holdMs ?? HOLD_MS;
   const slopPx = config.slopPx ?? DRAG_SLOP_PX;
   const lockAfterHold = config.lockAfterHold ?? true;
+  const commitOnCancel = config.commitOnCancel ?? false;
   let state: State = "idle";
   let pointerId = -1;
   let start: GesturePoint | null = null;
+  let last: GesturePoint | null = null;
   let holdTimer: ReturnType<typeof setTimeout> | null = null;
 
   const clearHold = () => {
@@ -64,6 +72,7 @@ export function createGestureTracker(config: GestureConfig): GestureTracker {
     state = "idle";
     pointerId = -1;
     start = null;
+    last = null;
   };
   const distance = (point: GesturePoint) =>
     start ? Math.hypot(point.x - start.x, point.y - start.y) : 0;
@@ -75,6 +84,7 @@ export function createGestureTracker(config: GestureConfig): GestureTracker {
       state = "pending";
       pointerId = event.pointerId;
       start = { x: event.x, y: event.y };
+      last = start;
       holdTimer = setTimeout(() => {
         if (state !== "pending") return;
         state = "hold";
@@ -83,6 +93,7 @@ export function createGestureTracker(config: GestureConfig): GestureTracker {
     },
     move(event) {
       if (event.pointerId !== pointerId) return;
+      last = { x: event.x, y: event.y };
       if (state === "pending") {
         // Movimento além do slop vira drag imediato (sem espera de 250ms).
         if (distance(event) <= slopPx) return;
@@ -110,7 +121,12 @@ export function createGestureTracker(config: GestureConfig): GestureTracker {
     },
     cancel() {
       if (state === "idle") return;
-      if (state === "drag") config.onDragCancel?.();
+      if (state === "drag") {
+        // Toque cancelado pelo navegador com o arraste já em curso: o dedo
+        // andou, então persiste o último ponto conhecido.
+        if (commitOnCancel && last) config.onDragEnd?.(last);
+        else config.onDragCancel?.();
+      }
       reset();
     },
   };

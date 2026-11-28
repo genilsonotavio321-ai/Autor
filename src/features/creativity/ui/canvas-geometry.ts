@@ -45,9 +45,7 @@ export function refOpenLabel(refType: NonNullable<IdeaCard["refType"]>): string 
   return "Abrir ficha";
 }
 
-export function clampZoom(value: number): number {
-  return Math.min(2, Math.max(0.5, value));
-}
+export { clampZoom } from "../domain/canvas-camera";
 
 /** Alvo é o fundo do canvas (não card, botão, alça nem linha de conexão). */
 export function isCanvasBackground(target: EventTarget | null): boolean {

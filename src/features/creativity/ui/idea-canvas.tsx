@@ -23,6 +23,7 @@ import {
   FolderOpen,
   Group,
   MapPin,
+  Maximize,
   Menu,
   Palette,
   Pencil,
@@ -113,7 +114,6 @@ import { ideaGroupRepository } from "../infra/dexie-idea-group-repository";
 import { CanvasBoard } from "./canvas-board";
 import { CardMenuButton } from "./card-menu-button";
 import {
-  clampZoom,
   isCanvasBackground,
   marqueeHits,
   refOpenLabel,
@@ -124,6 +124,7 @@ import {
 } from "./canvas-geometry";
 import { removeCard } from "./idea-card-view";
 import { SendCardDialog } from "./send-card-dialog";
+import { useCanvasCamera } from "./use-canvas-camera";
 
 interface IdeaCanvasProps {
   projectId: EntityId;
@@ -182,16 +183,18 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
     null,
   );
   const [sendCard, setSendCard] = useState<IdeaCard | null>(null);
-  const [spacePanning, setSpacePanning] = useState(false);
-  const [zoom, setZoom] = useState(1);
-  // Zoom atual espelhado: o efeito do pinch lê sem re-attach a cada zoom.
-  const zoomRef = useRef(zoom);
-  zoomRef.current = zoom;
   const [dragDelta, setDragDelta] = useState<{
     ids: EntityId[];
     x: number;
     y: number;
   } | null>(null);
+  // Posições otimistas: alvo do arraste aplicado na tela enquanto o Dexie
+  // não responde. Sem isto o node pisca na posição antiga entre o pointerup
+  // e o re-render do liveQuery.
+  const [movedCards, setMovedCards] = useState<Record<
+    EntityId,
+    { x: number; y: number }
+  > | null>(null);
   const [rects, setRects] = useState<Record<EntityId, CardRect>>({});
   // shortcut: histórico de posições em memória (perde ao recarregar); snapshot
   // persistido fica para os quadros salvos se incomodar.
@@ -233,8 +236,6 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
   const gestureEndRef = useRef<(() => void) | null>(null);
   // Tracker do gesto em andamento: o 2º dedo (pinch) cancela por ele.
   const activeTrackerRef = useRef<GestureTracker | null>(null);
-  // Pinch com 2 dedos ativo: novos gestos de card não começam.
-  const pinchActiveRef = useRef(false);
   // Alça de conexão em arraste: origem + ponta em coords de conteúdo.
   const [linkDrag, setLinkDrag] = useState<{
     fromId: EntityId;
@@ -249,24 +250,82 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
   } | null>(null);
   // Ids que arrastam juntos (grupo persistente ou seleção múltipla).
   const dragIdsRef = useRef<EntityId[]>([]);
+  // Ponto do mundo onde o arraste começou: o commit usa delta do mundo, não
+  // px de tela divididos pelo zoom da closure (pinch no meio não desalinha).
+  const dragStartWorldRef = useRef<{ x: number; y: number } | null>(null);
   const boardRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const gridRef = useRef<HTMLDivElement | null>(null);
   // Rajada de setas: posições originais (undo) e atuais — 1 op por rajada.
   const nudgeRef = useRef<{
     starts: Map<EntityId, { x: number; y: number }>;
     positions: Map<EntityId, { x: number; y: number }>;
   } | null>(null);
   const nudgeTimerRef = useRef<number | undefined>(undefined);
-  // O listener de pan lê o estado do espaço sem re-attach.
-  const spacePanningRef = useRef(false);
-  spacePanningRef.current = spacePanning;
   const groupInputRef = useRef<HTMLInputElement | null>(null);
   const boardInputRef = useRef<HTMLInputElement | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   // Debounce do seletor de cor do menu (input color dispara a cada arrasto).
   const colorTimerRef = useRef<number | undefined>(undefined);
+  // Cascata de criação: quantos nodes já nasceram no foco nesta sessão.
+  const spawnIndexRef = useRef(0);
+
+  // Câmera: pan, zoom, pinch e inércia. O transform é escrito direto no DOM,
+  // então arrastar o plano não re-renderiza nenhum card.
+  const camera = useCanvasCamera(boardRef, contentRef, gridRef, {
+    storageKey: `canvas-camera:${projectId}`,
+    onPinchStart: () => {
+      activeTrackerRef.current?.cancel();
+      gestureEndRef.current?.();
+      setCardMenu(null);
+    },
+  });
+  const {
+    zoom,
+    cameraRef,
+    spaceHeldRef,
+    pinchActiveRef,
+    zoomBy,
+    setZoom,
+    fitTo,
+    clientToWorld,
+  } = camera;
 
   const hasCards = cards.length > 0;
+
+  /**
+   * Cards na posição que o olho já vê: o alvo otimista do arraste vence o
+   * `x/y` do banco até o liveQuery alcançar. Só a renderização usa isto —
+   * o banco continua sendo a fonte da verdade.
+   */
+  const displayCards = useMemo(() => {
+    if (!movedCards) return cards;
+    let changed = false;
+    const next = cards.map((card) => {
+      const target = movedCards[card.id];
+      if (!target || (card.x === target.x && card.y === target.y)) return card;
+      changed = true;
+      return { ...card, x: target.x, y: target.y };
+    });
+    return changed ? next : cards;
+  }, [cards, movedCards]);
+
+  // Banco alcançou o alvo (ou o card sumiu): o override sai de cena.
+  useEffect(() => {
+    if (!movedCards) return;
+    const entries = Object.entries(movedCards) as Array<
+      [EntityId, { x: number; y: number }]
+    >;
+    const settled = entries.every(([id, target]) => {
+      const card = cards.find((item) => item.id === id);
+      return (
+        !card ||
+        (Math.abs(card.x - target.x) < 0.2 &&
+          Math.abs(card.y - target.y) < 0.2)
+      );
+    });
+    if (settled) setMovedCards(null);
+  }, [cards, movedCards]);
 
   /** Nome do grupo de cada card (badge). */
   const groupNames = useMemo(
@@ -308,74 +367,64 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
     return result;
   }, [cards]);
 
-  // shortcut: âncoras medidas só quando `cards`/`zoom` mudam; troca tardia de
-  // fonte pode deslocar as linhas até o próximo update — ResizeObserver se incomodar.
+  // Âncoras dos nodes em unidades do mundo. O zoom NÃO entra nas deps:
+  // mover a câmera não desloca o card no mundo, então remedir tudo a cada
+  // passo de zoom era o que travava o pinch. Mede no mount e quando um card
+  // muda de tamanho (ResizeObserver por node).
   useLayoutEffect(() => {
-    const content = contentRef.current;
-    if (!content) return;
-    const base = content.getBoundingClientRect();
-    const next: Record<EntityId, CardRect> = {};
-    for (const element of content.querySelectorAll<HTMLElement>(
-      "[data-card-id]",
-    )) {
-      const rect = element.getBoundingClientRect();
-      // getBoundingClientRect devolve px visuais: converte para unidades do
-      // conteúdo (o SVG vive no espaço pré-escala do zoom).
-      next[element.dataset.cardId!] = {
-        x: (rect.left - base.left) / zoom,
-        y: (rect.top - base.top) / zoom,
-        width: rect.width / zoom,
-        height: rect.height / zoom,
+    const element = contentRef.current;
+    if (!element) return;
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const root = contentRef.current;
+      if (!root) return;
+      const base = root.getBoundingClientRect();
+      const scale = cameraRef.current.zoom;
+      const next: Record<EntityId, CardRect> = {};
+      for (const node of root.querySelectorAll<HTMLElement>("[data-card-id]")) {
+        const rect = node.getBoundingClientRect();
+        // getBoundingClientRect devolve px visuais: converte para o mundo.
+        next[node.dataset.cardId!] = {
+          x: (rect.left - base.left) / scale,
+          y: (rect.top - base.top) / scale,
+          width: rect.width / scale,
+          height: rect.height / scale,
+        };
+      }
+      setRects((prev) => (sameRects(prev, next) ? prev : next));
+    };
+    const schedule = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(measure);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        if (frame) cancelAnimationFrame(frame);
       };
     }
-    setRects((prev) => (sameRects(prev, next) ? prev : next));
-  }, [cards, zoom]);
-
-  // Pan com espaço (desktop): keydown/keyup globais, fora de campos de texto.
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.code !== "Space") return;
-      // Gesto de card ativo: o Espaço não abre pan no meio de um arraste.
-      if (gestureActiveRef.current) return;
-      const element = event.target as HTMLElement | null;
-      if (
-        element &&
-        (element.isContentEditable ||
-          ["INPUT", "TEXTAREA", "SELECT"].includes(element.tagName))
-      ) {
-        return;
-      }
-      // Evita scroll da página e clique acidental em botões pelo espaço.
-      event.preventDefault();
-      setSpacePanning(true);
-    };
-    const stop = () => setSpacePanning(false);
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", stop);
-    window.addEventListener("blur", stop);
+    const observer = new ResizeObserver(schedule);
+    for (const node of element.querySelectorAll("[data-card-id]")) {
+      observer.observe(node);
+    }
     return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", stop);
-      window.removeEventListener("blur", stop);
+      if (frame) cancelAnimationFrame(frame);
+      observer.disconnect();
     };
-  }, []);
+    // cameraRef é um ref estável: não entra nas deps.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cards]);
 
-  // Pan com botão esquerdo: fundo do canvas sempre; com espaço pressionado,
-  // qualquer alvo vira pan (preventDefault cancela seleção/clique). No modo
-  // seleção, arraste no fundo abre um marquee em vez de dar pan.
+  // Clique no fundo limpa a seleção. Pan do plano e pinch são da câmera —
+  // aqui só resta o marquee do modo seleção (desligado na UI hoje).
   useEffect(() => {
     if (!hasCards) return;
     const board = boardRef.current;
     if (!board) return;
     const startMarquee = (event: MouseEvent) => {
       event.preventDefault();
-      const content = contentRef.current;
-      if (!content) return;
-      const base = content.getBoundingClientRect();
-      const start = {
-        x: (event.clientX - base.left) / zoom,
-        y: (event.clientY - base.top) / zoom,
-      };
+      const start = clientToWorld(event.clientX, event.clientY);
       let current: Marquee = {
         x0: start.x,
         y0: start.y,
@@ -384,11 +433,12 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
       };
       setMarquee(current);
       const onMouseMove = (move: MouseEvent) => {
+        const point = clientToWorld(move.clientX, move.clientY);
         current = {
           x0: start.x,
           y0: start.y,
-          x1: (move.clientX - base.left) / zoom,
-          y1: (move.clientY - base.top) / zoom,
+          x1: point.x,
+          y1: point.y,
         };
         setMarquee(current);
       };
@@ -407,13 +457,12 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
     const onMouseDown = (event: MouseEvent) => {
       if (event.button !== 0) return;
       const background = isCanvasBackground(event.target);
-      if (selectMode && background) {
+      if (!background) return;
+      if (selectMode) {
         startMarquee(event);
         return;
       }
-      // Clique no fundo limpa a seleção (tap fora = desselecionar).
       if (
-        background &&
         !event.ctrlKey &&
         !event.shiftKey &&
         !event.metaKey &&
@@ -421,194 +470,11 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
       ) {
         setSelection(new Set());
       }
-      const pan = spacePanningRef.current || background;
-      if (!pan) return;
-      if (spacePanningRef.current) event.preventDefault();
-      let last = { x: event.clientX, y: event.clientY };
-      const onMouseMove = (move: MouseEvent) => {
-        board.scrollLeft -= move.clientX - last.x;
-        board.scrollTop -= move.clientY - last.y;
-        last = { x: move.clientX, y: move.clientY };
-      };
-      const onMouseUp = () => {
-        window.removeEventListener("mousemove", onMouseMove);
-        window.removeEventListener("mouseup", onMouseUp);
-      };
-      window.addEventListener("mousemove", onMouseMove);
-      window.addEventListener("mouseup", onMouseUp);
     };
     board.addEventListener("mousedown", onMouseDown);
     return () => board.removeEventListener("mousedown", onMouseDown);
-    // Re-anexa com cards/zoom frescos: o marquee precisa dos rects atuais.
-  }, [hasCards, cards, selectMode, zoom, rects]);
-
-  // Touch no board: 1 dedo no fundo (ou em card não selecionado) = pan;
-  // 2 dedos = pinch + pan juntos. touch-action:none no board garante que o
-  // browser não dispute o gesto (nem pinch da página); o pinch cancela
-  // gesto de card e vence.
-  useEffect(() => {
-    if (!hasCards) return;
-    const board = boardRef.current;
-    if (!board) return;
-    const pointers = new Map<number, GesturePoint & { t: number }>();
-    let panLast: GesturePoint | null = null;
-    let pinch: {
-      dist: number;
-      zoom: number;
-      mid: GesturePoint;
-      scroll: { x: number; y: number };
-    } | null = null;
-
-    const midpoint = (): GesturePoint => {
-      const list = [...pointers.values()];
-      return {
-        x: (list[0]!.x + list[1]!.x) / 2,
-        y: (list[0]!.y + list[1]!.y) / 2,
-      };
-    };
-    const spread = () => {
-      const list = [...pointers.values()];
-      return Math.hypot(list[0]!.x - list[1]!.x, list[0]!.y - list[1]!.y);
-    };
-    // Dedos praticamente juntos (tap duplo) não são pinch: o ratio
-    // explodiria e o zoom travaria no clamp. Re-tenta a cada move.
-    const tryStartPinch = () => {
-      if (pointers.size !== 2 || spread() < 24) return;
-      pinch = {
-        dist: spread(),
-        zoom: zoomRef.current,
-        mid: midpoint(),
-        scroll: { x: board.scrollLeft, y: board.scrollTop },
-      };
-    };
-
-    const onPointerDown = (event: PointerEvent) => {
-      if (event.pointerType !== "touch") return;
-      pointers.set(event.pointerId, {
-        x: event.clientX,
-        y: event.clientY,
-        t: Date.now(),
-      });
-      if (pointers.size === 2) {
-        // 2 dedos: pinch vence — cancela drag/menu de card em andamento.
-        activeTrackerRef.current?.cancel();
-        gestureEndRef.current?.();
-        setCardMenu(null);
-        pinchActiveRef.current = true;
-        panLast = null;
-        tryStartPinch();
-        return;
-      }
-      if (pointers.size > 2) return; // 3º dedo não estraga o pinch.
-      // 1 dedo: no fundo limpa a seleção (tap fora); card não selecionado
-      // também vira pan — só card selecionado pertence ao gesto do node.
-      const background = isCanvasBackground(event.target);
-      const cardEl =
-        event.target instanceof Element
-          ? event.target.closest("[data-card-id]")
-          : null;
-      const cardSelected = cardEl
-        ? selectionRef.current.has(
-            (cardEl.getAttribute("data-card-id") ?? "") as EntityId,
-          )
-        : false;
-      if (
-        background &&
-        !event.ctrlKey &&
-        !event.shiftKey &&
-        !event.metaKey
-      ) {
-        setSelection(new Set());
-      }
-      panLast =
-        background || (cardEl !== null && !cardSelected)
-          ? { x: event.clientX, y: event.clientY }
-          : null;
-    };
-
-    const onPointerMove = (event: PointerEvent) => {
-      if (!pointers.has(event.pointerId)) return;
-      const now = Date.now();
-      pointers.set(event.pointerId, {
-        x: event.clientX,
-        y: event.clientY,
-        t: now,
-      });
-      if (pointers.size === 2 && !pinch) tryStartPinch();
-      if (pinch) {
-        // Failsafe: o outro dedo sem evento há 600ms morreu (up perdido) —
-        // encerra o pinch e o dedo atual vira pan.
-        for (const [id, point] of pointers) {
-          if (id !== event.pointerId && now - point.t > 600) {
-            pointers.delete(id);
-            pinch = null;
-            pinchActiveRef.current = false;
-            panLast = { x: event.clientX, y: event.clientY };
-            return;
-          }
-        }
-        const rect = board.getBoundingClientRect();
-        const ratio = pinch.dist > 0 ? spread() / pinch.dist : 1;
-        const nextZoom = clampZoom(pinch.zoom * ratio);
-        const mid = midpoint();
-        // Ancora no midpoint: o conteúdo sob os dedos fica sob os dedos.
-        const anchor = {
-          x: (pinch.scroll.x + pinch.mid.x - rect.left) / pinch.zoom,
-          y: (pinch.scroll.y + pinch.mid.y - rect.top) / pinch.zoom,
-        };
-        board.scrollLeft = anchor.x * nextZoom - (mid.x - rect.left);
-        board.scrollTop = anchor.y * nextZoom - (mid.y - rect.top);
-        setZoom(nextZoom);
-        return;
-      }
-      if (panLast) {
-        board.scrollLeft -= event.clientX - panLast.x;
-        board.scrollTop -= event.clientY - panLast.y;
-        panLast = { x: event.clientX, y: event.clientY };
-      }
-    };
-
-    const onPointerUp = (event: PointerEvent) => {
-      if (!pointers.delete(event.pointerId)) return;
-      if (pointers.size < 2) {
-        pinch = null;
-        pinchActiveRef.current = false;
-      }
-      if (pointers.size === 1) {
-        const [remaining] = [...pointers.values()];
-        // Dedo que sobrou do pinch continua com pan.
-        panLast = remaining ?? null;
-      } else if (pointers.size === 0) {
-        panLast = null;
-      }
-    };
-
-    const onTouchOut = (event: PointerEvent) => {
-      if (event.pointerType !== "touch") return;
-      onPointerUp(event);
-    };
-    const onBlur = () => {
-      pointers.clear();
-      pinch = null;
-      pinchActiveRef.current = false;
-      panLast = null;
-    };
-
-    board.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("pointermove", onPointerMove);
-    window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerUp);
-    window.addEventListener("pointerout", onTouchOut);
-    window.addEventListener("blur", onBlur);
-    return () => {
-      board.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerUp);
-      window.removeEventListener("pointerout", onTouchOut);
-      window.removeEventListener("blur", onBlur);
-    };
-  }, [hasCards]);
+    // Re-anexa com cards/rects frescos: o marquee precisa dos rects atuais.
+  }, [hasCards, rects, selectMode, clientToWorld]);
 
   // Long-press no iOS/touch abre menu de contexto; gesto ativo não deve.
   useEffect(() => {
@@ -655,22 +521,6 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
     return () => window.clearTimeout(timer);
   }, [activeBoardId, cards]);
 
-  // Ctrl+roda = zoom (o pinch do trackpad chega como ctrl+wheel); roda
-  // comum continua sendo scroll nativo.
-  useEffect(() => {
-    if (!hasCards) return;
-    const board = boardRef.current;
-    if (!board) return;
-    const onWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey) return;
-      event.preventDefault();
-      setZoom((current) =>
-        clampZoom(current * Math.exp(-event.deltaY * 0.0015)),
-      );
-    };
-    board.addEventListener("wheel", onWheel, { passive: false });
-    return () => board.removeEventListener("wheel", onWheel);
-  }, [hasCards]);
 
   // Esc limpa a seleção (fora de diálogos).
   useEffect(() => {
@@ -685,24 +535,33 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
   }, [selection]);
 
 
-  /** Persiste o lote do arraste (delta em px visuais) como 1 op de undo. */
-  async function commitDrag(dxScreen: number, dyScreen: number) {
-    const ids = dragIdsRef.current;
-    // delta vem em px visuais: converte para unidades do conteúdo (zoom).
-    const dx = dxScreen / zoom;
-    const dy = dyScreen / zoom;
-    if (ids.length === 0 || (dx === 0 && dy === 0)) return;
+  /** Persiste o lote do arraste (1 op de undo) a partir do ponto de soltura. */
+  async function commitDrag(point: GesturePoint) {
+    const startWorld = dragStartWorldRef.current;
+    dragStartWorldRef.current = null;
+    const ids = [...dragIdsRef.current];
+    if (!startWorld || ids.length === 0) return;
+    // Delta no mundo: o ponto de tela passa pela câmera atual dos dois lados.
+    const endWorld = clientToWorld(point.x, point.y);
+    const dx = endWorld.x - startWorld.x;
+    const dy = endWorld.y - startWorld.y;
+    if (dx === 0 && dy === 0) return;
     const ops: MoveOp[] = [];
+    const targets: Record<EntityId, { x: number; y: number }> = {};
     for (const id of ids) {
-      const card = cards.find((item) => item.id === id);
+      // Base = posição que está na tela agora (inclui alvo otimista anterior).
+      const card = displayCards.find((item) => item.id === id);
       if (!card) continue;
-      ops.push({
-        id,
-        from: { x: card.x, y: card.y },
-        to: { x: card.x + dx, y: card.y + dy },
-      });
+      const to = {
+        x: Math.round((card.x + dx) * 10) / 10,
+        y: Math.round((card.y + dy) * 10) / 10,
+      };
+      ops.push({ id, from: { x: card.x, y: card.y }, to });
+      targets[id] = to;
     }
     if (ops.length === 0) return;
+    // Alvo aplicado antes da escrita: nada de frame na posição antiga.
+    setMovedCards((prev) => ({ ...prev, ...targets }));
     try {
       await Promise.all(
         ops.map((op) => ideaCardRepository.move(op.id, op.to.x, op.to.y)),
@@ -710,26 +569,16 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
       setUndoStack((stack) => [...stack, ops]);
       setRedoStack([]);
     } catch {
-
+      // Escrita falhou: some o override para o node voltar ao que o banco tem.
+      setMovedCards((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev };
+        for (const id of Object.keys(targets) as EntityId[]) delete next[id];
+        return next;
+      });
     }
   }
 
-  /** Zoom pelos botões ancorado no centro do viewport (pinch ancora nos dedos). */
-  function zoomBy(factor: number) {
-    const board = boardRef.current;
-    const next = clampZoom(zoom * factor);
-    if (next === zoom) return;
-    if (board) {
-      const rect = board.getBoundingClientRect();
-      const center = {
-        x: (board.scrollLeft + rect.width / 2) / zoom,
-        y: (board.scrollTop + rect.height / 2) / zoom,
-      };
-      board.scrollLeft = center.x * next - rect.width / 2;
-      board.scrollTop = center.y * next - rect.height / 2;
-    }
-    setZoom(next);
-  }
 
   /** Tap: 1º seleciona (alças visíveis); de novo no único selecionado abre. */
   function handleCardTap(card: IdeaCard, multi: boolean) {
@@ -781,11 +630,13 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
 
   /** Micro-movimento por seta; 600ms ocioso agrupa a rajada em 1 undo. */
   function nudgeSelection(card: IdeaCard, dx: number, dy: number) {
-    const ids = dragIdsFor(card, cards, selection);
+    const ids = dragIdsFor(card, displayCards, selection);
     if (ids.length === 0) return;
+    // Override otimista de um arraste anterior não manda mais: a seta é dona.
+    setMovedCards(null);
     if (!nudgeRef.current) {
       const starts = new Map(
-        cards
+        displayCards
           .filter((item) => ids.includes(item.id))
           .map(
             (item) =>
@@ -838,7 +689,7 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
     // Edição inline aberta: nenhum clique vira gesto (nem em outro card).
     if (editingId !== null) return;
     // Espaço pressionado: o ponteiro pertence ao pan, não ao card.
-    if (spacePanningRef.current) return;
+    if (spaceHeldRef.current) return;
     // Botões internos têm handler próprio; não iniciam gesto no card.
     if (
       event.target instanceof Element &&
@@ -851,23 +702,22 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
     const startX = event.clientX;
     const startY = event.clientY;
     const multi = event.ctrlKey || event.metaKey || event.shiftKey;
-    // Node não selecionado: só tap (seleciona) e hold (menu). Arrastar não
-    // move o node — o dedo vira pan do canvas no efeito do board.
-    if (!selection.has(card.id)) {
-      const idle = createGestureTracker({
-        holdMs: 800,
-        onTap: () => handleCardTap(card, multi),
-        onHold: (point) => setCardMenu({ card, x: point.x, y: point.y }),
-      });
-      trackGesture(event, idle);
-      return;
-    }
     const tracker = createGestureTracker({
       holdMs: 800,
+      // Toque cancelado pelo navegador não perde o que já andou.
+      commitOnCancel: true,
       onTap: () => handleCardTap(card, multi),
       onHold: (point) => setCardMenu({ card, x: point.x, y: point.y }),
       onDragStart: () => {
-        dragIdsRef.current = dragIdsFor(card, cards, selection);
+        // Grab no node: arrastar um card não selecionado seleciona e move
+        // (o pan do plano ficou só para o fundo, Espaço e dois dedos).
+        if (!selection.has(card.id)) setSelection(new Set([card.id]));
+        dragIdsRef.current = dragIdsFor(
+          card,
+          cards,
+          selection.has(card.id) ? selection : new Set([card.id]),
+        );
+        dragStartWorldRef.current = clientToWorld(startX, startY);
         setDragDelta({ ids: dragIdsRef.current, x: 0, y: 0 });
       },
       onDragMove: (point) => {
@@ -878,7 +728,7 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
         });
       },
       onDragEnd: (point) => {
-        void commitDrag(point.x - startX, point.y - startY);
+        void commitDrag(point);
       },
       onDragCancel: () => {
         dragIdsRef.current = [];
@@ -939,14 +789,9 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
     });
   }
 
-  /** Converte um ponto da tela para coords do conteúdo (pré-zoom). */
+  /** Converte um ponto da tela para coords do mundo (câmera atual). */
   function toContent(point: GesturePoint) {
-    const base = contentRef.current?.getBoundingClientRect();
-    if (!base) return point;
-    return {
-      x: (point.x - base.left) / zoom,
-      y: (point.y - base.top) / zoom,
-    };
+    return clientToWorld(point.x, point.y);
   }
 
   /** Alça da borda: arrasta uma linha até outro card para conectar. */
@@ -1026,6 +871,7 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
   async function undoMove() {
     const ops = undoStack[undoStack.length - 1];
     if (!ops) return;
+    setMovedCards(null);
     try {
       await Promise.all(
         ops.map((op) => ideaCardRepository.move(op.id, op.from.x, op.from.y)),
@@ -1040,6 +886,7 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
   async function redoMove() {
     const ops = redoStack[redoStack.length - 1];
     if (!ops) return;
+    setMovedCards(null);
     try {
       await Promise.all(
         ops.map((op) => ideaCardRepository.move(op.id, op.to.x, op.to.y)),
@@ -1054,6 +901,7 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
   /** Alinhar/espaçar é um lote de movimentos: entra no histórico como um. */
   async function applyLayout(moves: LayoutMove[]) {
     if (moves.length === 0) return;
+    setMovedCards(null);
     try {
       await Promise.all(
         moves.map((move) =>
@@ -1092,14 +940,49 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [undoStack, redoStack]);
 
+  /**
+   * Onde o próximo node nasce: no centro do que o usuário está olhando, em
+   * coordenadas do mundo. A cascata anda 24 px de TELA por card — constante
+   * em qualquer zoom, diferente do passo fixo no mundo que virava 96 px em 4×.
+   */
+  function spawnPoint() {
+    const board = boardRef.current;
+    if (!board) return { x: 16, y: 16 };
+    const rect = board.getBoundingClientRect();
+    const cam = cameraRef.current;
+    const center = clientToWorld(
+      rect.left + rect.width / 2,
+      rect.top + rect.height / 2,
+    );
+    // Cascata em px de tela: 24 por card, constante em qualquer zoom.
+    const nudge = (24 * (spawnIndexRef.current++ % 5)) / cam.zoom;
+    // Canto do node perto do foco (meia largura de w-56). Altura de 100 deixa
+    // o topo visível sem jogar o card para cima da tela em zoom alto.
+    let x = center.x - 112 + nudge;
+    let y = center.y - 100 + nudge;
+    // Piso: com zoom alto o canto calculado sai do viewport — 16 px de folga
+    // em coordenadas do mundo (divididas pelo zoom) na borda sup-esq.
+    const margin = 16 / cam.zoom;
+    const minX = cam.x + margin;
+    const minY = cam.y + margin;
+    if (x < minX) x = minX;
+    if (y < minY) y = minY;
+    // Teto: idem para a direita/baixo, descontando 80 px do próprio node.
+    const maxX = cam.x + rect.width / cam.zoom - 112 - margin;
+    const maxY = cam.y + rect.height / cam.zoom - 80 - margin;
+    if (x > maxX) x = Math.max(minX, maxX);
+    if (y > maxY) y = Math.max(minY, maxY);
+    return { x, y };
+  }
+
   async function createCard() {
-    // Novos cards entram em cascata no canto do canvas.
-    const n = cards.length;
+    // Novo card nasce na mira do usuário, não no canto do mundo.
+    const at = spawnPoint();
     try {
       const card = await ideaCardRepository.create({
         projectId,
-        x: 16 + (n % 5) * 24,
-        y: 16 + (n % 5) * 40,
+        x: at.x,
+        y: at.y,
       });
       setEditingId(card.id);
     } catch {
@@ -1115,8 +998,8 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
     refType: NonNullable<IdeaCard["refType"]>,
     entity: { id: string; title: string; content?: string | null },
   ) {
-    // Mesma cascata da "Nova ideia", cor fixa por tipo de node.
-    const n = cards.length;
+    // Mesma mira e mesma cascata da "Nova ideia"; cor fixa por tipo de node.
+    const at = spawnPoint();
     const color =
       refType === "character"
         ? "purple"
@@ -1133,8 +1016,8 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
         title: entity.title,
         content: entity.content ?? "",
         color,
-        x: 16 + (n % 5) * 24,
-        y: 16 + (n % 5) * 40,
+        x: at.x,
+        y: at.y,
       });
 
       setFichaDialogOpen(false);
@@ -1387,28 +1270,14 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
     }
   }
 
-  // Conteúdo com tamanho explícito: o SVG cobre todo o espaço scrollável
-  // até o último card (largura padrão 224px + folga). O piso evita
-  // `Math.max()` vazio, que devolve -Infinity e quebra o `width` no CSS.
-  const boardWidth = Math.max(
-    480,
-    ...cards.map((card) => card.x + (card.w ?? 224) + 56),
-  );
-  const boardHeight = Math.max(
-    480,
-    ...cards.map((card) => card.y + (card.h ?? 180)),
-  );
-
-
   return (
     <div className="relative flex h-full flex-col">
       <CanvasBoard
         boardRef={boardRef}
         contentRef={contentRef}
-        cards={cards}
+        gridRef={gridRef}
+        cards={displayCards}
         zoom={zoom}
-        boardWidth={boardWidth}
-        boardHeight={boardHeight}
         pairs={pairs}
         rects={rects}
         linkDrag={linkDrag}
@@ -1490,6 +1359,16 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
                 </DropdownMenuItem>
               </>
             ) : null}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              disabled={cards.length === 0}
+              onClick={() => fitTo(Object.values(rects))}
+            >
+              <Maximize aria-hidden className="size-4" /> Enquadrar tudo
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setZoom(1)}>
+              <ZoomIn aria-hidden className="size-4" /> Zoom 100%
+            </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
               disabled={cards.length === 0}

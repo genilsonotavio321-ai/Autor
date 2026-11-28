@@ -76,6 +76,9 @@ export function CardScrollArea({
     >
       <div
         ref={viewportRef}
+        // Marcador do viewport rolável: o balão de formatação do editor
+        // escuta este container para não descolar da seleção ao rolar.
+        data-card-scroll
         onScroll={handleScroll}
         className="no-scrollbar h-full overflow-y-auto"
       >
