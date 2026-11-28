@@ -16,10 +16,16 @@ import {
   resolveReadingSwipe,
   resolveSwipeGesture,
 } from "@/features/read/domain/swipe-navigation";
+import { nextReadChapterId } from "@/features/read/domain/chapter-selection";
 import { docToMarkdown, markdownToDoc } from "@/features/export/domain/markdown";
 
 import { createAutosave } from "@/features/editor/application/autosave";
 import { GrifarMark } from "@/features/editor/domain/grifar-mark";
+import {
+  keyboardInsetOf,
+  selectionToolbarPosition,
+  NATIVE_SELECTION_MENU_HEIGHT,
+} from "@/features/editor/domain/selection-toolbar-position";
 import { findTextRanges } from "@/features/editor/domain/replace";
 import { detectTextIssues } from "@/features/editor/domain/review";
 import { diffDocAgainstSnapshot } from "@/features/editor/domain/version-diff";
@@ -281,6 +287,150 @@ describe("deslize de navegação", () => {
     expect(globalSwipeHref("right", "abc")).toBe("/projects/abc");
     expect(globalSwipeHref("right", null)).toBe("/projects");
     expect(globalSwipeHref("left", "abc")).toBeNull();
+  });
+});
+
+describe("seleção de capítulo no modo leitura", () => {
+  it("mantém o capítulo pedido pelo link em vez do primeiro", () => {
+    expect(
+      nextReadChapterId({
+        loading: false,
+        chapterIds: ["um", "dois", "tres"],
+        currentChapterId: null,
+        requestedChapterId: "dois",
+      }),
+    ).toBe("dois");
+  });
+
+  it("o pedido vence mesmo quando outro capítulo está selecionado", () => {
+    expect(
+      nextReadChapterId({
+        loading: false,
+        chapterIds: ["um", "dois", "tres"],
+        currentChapterId: "um",
+        requestedChapterId: "tres",
+      }),
+    ).toBe("tres");
+  });
+
+  it("não decide enquanto a lista carrega", () => {
+    expect(
+      nextReadChapterId({
+        loading: true,
+        chapterIds: [],
+        currentChapterId: null,
+        requestedChapterId: "dois",
+      }),
+    ).toBeUndefined();
+  });
+
+  it("preserva uma seleção válida sem pedido pendente", () => {
+    expect(
+      nextReadChapterId({
+        loading: false,
+        chapterIds: ["um", "dois"],
+        currentChapterId: "dois",
+        requestedChapterId: null,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("volta ao primeiro quando o pedido não pertence ao projeto", () => {
+    expect(
+      nextReadChapterId({
+        loading: false,
+        chapterIds: ["um", "dois"],
+        currentChapterId: null,
+        requestedChapterId: "de-outro-projeto",
+      }),
+    ).toBe("um");
+  });
+});
+
+describe("posição da barra de formatação da seleção", () => {
+  const selection = {
+    top: 300,
+    left: 180,
+    right: 420,
+    bottom: 320,
+    width: 240,
+    height: 20,
+  };
+
+  it("fica acima e centrada na seleção no desktop", () => {
+    const position = selectionToolbarPosition({
+      selection,
+      toolbarWidth: 264,
+      toolbarHeight: 44,
+      viewportWidth: 1200,
+      viewportHeight: 900,
+      touch: false,
+    });
+    expect(position).toEqual({
+      mode: "above-selection",
+      top: 248,
+      left: 168,
+    });
+  });
+
+  it("cai para baixo quando não há espaço acima", () => {
+    const position = selectionToolbarPosition({
+      selection: { ...selection, top: 20, bottom: 40 },
+      toolbarWidth: 264,
+      toolbarHeight: 44,
+      viewportWidth: 1200,
+      viewportHeight: 900,
+      touch: false,
+    });
+    expect(position?.mode).toBe("above-selection");
+    expect(position).toMatchObject({ top: 48 });
+  });
+
+  it("respeita as bordas laterais", () => {
+    const position = selectionToolbarPosition({
+      selection: { ...selection, left: 2, right: 20 },
+      toolbarWidth: 264,
+      toolbarHeight: 44,
+      viewportWidth: 320,
+      viewportHeight: 700,
+      touch: false,
+    });
+    expect(position?.left).toBe(8);
+  });
+
+  it("mede o teclado pelo visualViewport", () => {
+    expect(
+      keyboardInsetOf({
+        innerHeight: 800,
+        viewportHeight: 500,
+        viewportOffsetTop: 40,
+      }),
+    ).toBe(260);
+    expect(
+      keyboardInsetOf({
+        innerHeight: 800,
+        viewportHeight: 800,
+        viewportOffsetTop: 0,
+      }),
+    ).toBe(0);
+  });
+
+  it("no toque reserva a faixa do menu nativo acima do teclado", () => {
+    const position = selectionToolbarPosition({
+      selection,
+      toolbarWidth: 264,
+      toolbarHeight: 44,
+      viewportWidth: 390,
+      viewportHeight: 800,
+      touch: true,
+      keyboardInset: 260,
+      safeAreaBottom: 0,
+    });
+    expect(position).toEqual({
+      mode: "above-keyboard",
+      bottom: 260 + NATIVE_SELECTION_MENU_HEIGHT,
+      left: 118,
+    });
   });
 });
 
@@ -1110,6 +1260,33 @@ describe("canvas", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("pointercancel com commitOnCancel persiste o último ponto do arraste", () => {
+    const onDragEnd = vi.fn();
+    const onDragCancel = vi.fn();
+    const tracker = createGestureTracker({
+      onDragEnd,
+      onDragCancel,
+      commitOnCancel: true,
+    });
+    tracker.start({ x: 0, y: 0, pointerId: 1 });
+    tracker.move({ x: 40, y: 12, pointerId: 1 });
+    tracker.cancel();
+    expect(onDragEnd).toHaveBeenCalledWith({ x: 40, y: 12 });
+    expect(onDragCancel).not.toHaveBeenCalled();
+
+    const discardEnd = vi.fn();
+    const discardCancel = vi.fn();
+    const plain = createGestureTracker({
+      onDragEnd: discardEnd,
+      onDragCancel: discardCancel,
+    });
+    plain.start({ x: 0, y: 0, pointerId: 1 });
+    plain.move({ x: 40, y: 12, pointerId: 1 });
+    plain.cancel();
+    expect(discardEnd).not.toHaveBeenCalled();
+    expect(discardCancel).toHaveBeenCalledTimes(1);
   });
 
   it("arrasta o grupo, alinha cards e acha o card no ponto", () => {

@@ -107,6 +107,9 @@ export function ReadPage() {
   useEffect(() => {
     if (!chapterParam || appliedChapterParam.current === chapterParam) return;
     appliedChapterParam.current = chapterParam;
+    // O pedido entra em vigor antes da leitura do banco. Assim o efeito de
+    // lista nunca assume o primeiro capítulo enquanto o link é resolvido.
+    setRequestedChapterId(chapterParam);
     void chapterRepository.getById(chapterParam).then((found) => {
       // Resposta de um link anterior: o parâmetro atual é quem manda. Sem esse
       // token, o cleanup do StrictMode cancelava a única requisição e o
@@ -118,18 +121,23 @@ export function ReadPage() {
         setRequestedChapterId(found.id);
         setChapterId(found.id);
       } else {
-        setRequestedChapterId(chapterParam);
+        setRequestedChapterId(null);
       }
       setDeepLinkDone(true);
     });
   }, [chapterParam, setSelectedProjectId]);
 
-  // A URL volta a ser só `/read` depois de aplicar os parâmetros.
+  // A URL volta a ser só `/read` depois que o capítulo pedido foi aplicado.
+  // Limpar a query antes disso fazia o estado local perder o pedido e o
+  // fallback escolher o primeiro capítulo do projeto.
   useEffect(() => {
     if (!projectParam && !chapterParam) return;
     if (!deepLinkDone) return;
+    if (chapterParam && requestedChapterId && chapterId !== requestedChapterId) {
+      return;
+    }
     router.replace("/read", { scroll: false });
-  }, [chapterParam, deepLinkDone, projectParam, router]);
+  }, [chapterParam, chapterId, deepLinkDone, projectParam, requestedChapterId, router]);
 
   // Troca de projeto (seletor/menu rápido): recomeça do primeiro capítulo do
   // projeto novo. Preservar o capítulo anterior era o que fazia a leitura
@@ -139,14 +147,16 @@ export function ReadPage() {
     if (previousProjectId.current === projectId) return;
     previousProjectId.current = projectId;
     setHasSelection(false);
-    // O deep link já escolheu projeto + capítulo: preserva o capítulo pedido.
-    if (deepLinkProjectId.current === projectId) {
-      deepLinkProjectId.current = null;
-      return;
-    }
+    // O deep link pode trocar o projeto antes de o banco responder. Nesse caso
+    // o pedido da query é a intenção do usuário e não pode ser descartado.
+    const deepLinkSwitch =
+      deepLinkProjectId.current === projectId ||
+      (chapterParam !== null && requestedChapterId === chapterParam);
+    deepLinkProjectId.current = null;
+    if (deepLinkSwitch) return;
     setChapterId(null);
     setRequestedChapterId(null);
-  }, [projectId]);
+  }, [chapterParam, projectId, requestedChapterId]);
 
   // Lista de outro projeto enquanto a live query reemite: trata como carregando.
   const chaptersStale =
@@ -174,10 +184,11 @@ export function ReadPage() {
       loading: chaptersLoading,
       chapterIds: chapters.map((chapter) => chapter.id),
       currentChapterId: chapterId,
+      requestedChapterId,
     });
     if (next === undefined) return;
     setChapterId(next);
-  }, [chapters, chapterId, chaptersLoading, deepLinkDone]);
+  }, [chapters, chapterId, chaptersLoading, deepLinkDone, requestedChapterId]);
 
   const chapter: Chapter | null = useMemo(
     () => chapters.find((item) => item.id === chapterId) ?? null,
@@ -198,6 +209,7 @@ export function ReadPage() {
       });
       const target = result.type === "chapter" ? chapters[result.index] : null;
       if (!target) return;
+      setRequestedChapterId(null);
       setChapterId(target.id);
       window.scrollTo({ top: 0 });
     },
@@ -210,6 +222,7 @@ export function ReadPage() {
       if (result.type !== "chapter") return;
       const target = chapters[result.index];
       if (!target) return;
+      setRequestedChapterId(null);
       setChapterId(target.id);
       window.scrollTo({ top: 0 });
     },
@@ -405,6 +418,7 @@ export function ReadPage() {
                 <button
                   type="button"
                   onClick={() => {
+                    setRequestedChapterId(null);
                     setChapterId(item.id);
                     setChooserOpen(false);
                   }}

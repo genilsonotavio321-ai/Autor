@@ -22,7 +22,7 @@ import { GrifarMark } from "@/features/editor/domain/grifar-mark";
 import { readImageAsDataUrl } from "@/features/editor/domain/image-file";
 import { ReviewDialog } from "@/features/editor/ui/review-dialog";
 import { SearchHighlight } from "@/features/editor/ui/search-highlight";
-import { SelectionSidebar } from "@/features/editor/ui/selection-sidebar";
+import { SelectionToolbar } from "@/features/editor/ui/selection-toolbar";
 import {
   EntityHighlight,
   mentionHighlightKey,
@@ -261,7 +261,7 @@ export function TiptapEditor({
     mentionColorLocation,
   ]);
 
-  // Só undo/redo continuam aqui; a formatação vive na SelectionSidebar.
+  // Só undo/redo continuam aqui; a formatação vive na SelectionToolbar.
   const editorState = useEditorState({
     editor,
     selector: ({ editor: current }) =>
@@ -279,7 +279,7 @@ export function TiptapEditor({
   return (
     <div className={revealGrifar ? "grifar-reveal" : undefined}>
       <EditorContent editor={editor} className="tiptap px-1" />
-      <SelectionSidebar editor={editor} />
+      <SelectionToolbar editor={editor} />
       <EngineSidebarSection
         findings={engine.findings}
         hidden={enginePanelHidden}

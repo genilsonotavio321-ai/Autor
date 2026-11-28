@@ -116,13 +116,13 @@ test("alinhamento alterna o modo e atinge os parágrafos selecionados", async ({
   // F5: o botão de alinhamento alterna a cada clique: esquerda → centro.
   await page.keyboard.press("Control+a");
   await expect(
-    page.getByRole("complementary", { name: "Formatação da seleção" }),
+    page.getByRole("toolbar", { name: "Formatação da seleção" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Alinhamento" }).click();
   await expect(editor.locator('p[style*="text-align: center"]')).toHaveCount(2);
 });
 
-test("sidebar de seleção desliza com o texto e a principal minimiza", async ({
+test("toolbar de seleção segue o texto e a principal minimiza", async ({
   page,
 }) => {
   test.setTimeout(60_000);
@@ -141,18 +141,31 @@ test("sidebar de seleção desliza com o texto e a principal minimiza", async ({
     page.getByRole("button", { name: "Status do capítulo: Revisão" }),
   ).toBeVisible();
 
-  const selectionBar = page.getByRole("complementary", {
+  const selectionBar = page.getByRole("toolbar", {
     name: "Formatação da seleção",
   });
-  // Sem seleção a coluna fica fechada (invisible + aria-hidden).
+  // Sem seleção a barra fica fechada (invisible + aria-hidden).
   await expect(selectionBar).toBeHidden();
 
   // Seleção real de texto (o mesmo caminho do usuário com o mouse).
   await editor.selectText();
   await expect(selectionBar).toBeVisible();
+  await expect(selectionBar).toHaveAttribute("data-toolbar-mode", /^(above-selection|above-keyboard)$/);
   await expect(
     selectionBar.getByRole("button", { name: "Negrito" }),
   ).toBeVisible();
+
+  // No desktop a barra fica acima do trecho escolhido.
+  const barBox = await selectionBar.boundingBox();
+  const selectionTop = await editor.evaluate((element) => {
+    const selection = window.getSelection();
+    const rect = selection?.rangeCount
+      ? selection.getRangeAt(0).getBoundingClientRect()
+      : element.getBoundingClientRect();
+    return rect.top;
+  });
+  expect(barBox).not.toBeNull();
+  expect(barBox!.y + barBox!.height).toBeLessThanOrEqual(selectionTop + 1);
 
   // Esc esconde; a próxima seleção abre de novo.
   await page.keyboard.press("Escape");
