@@ -11,9 +11,9 @@ import {
 
 import {
   DEFAULT_CAMERA,
-  GRID_STEP,
   clampZoom,
   fitBounds,
+  gridStyleFor,
   panScreen,
   screenToWorld,
   wheelDeltaToPixels,
@@ -30,6 +30,8 @@ const FLING_FRICTION = 0.93;
 const FLING_MIN_SPEED = 0.015;
 /** Distância mínima entre dois dedos para o pinch começar (evita tap duplo). */
 const PINCH_START_PX = 24;
+/** Movimento (px) sobre um card antes de o canvas assumir o ponteiro (touch). */
+const CARD_TAKEOVER_SLOP = 8;
 /** Sensibilidade do ctrl+roda / pinch do trackpad. */
 const WHEEL_ZOOM_RATE = 0.0015;
 
@@ -65,8 +67,15 @@ export function useCanvasCamera(
   const saveTimerRef = useRef<number | undefined>(undefined);
   const spaceHeldRef = useRef(false);
   const pinchActiveRef = useRef(false);
+  // Quando true, um card dono do ponteiro (hold armado) bloqueia o pan.
+  const cardCaptureRef = useRef(false);
+  const listenersRef = useRef<Set<() => void>>(new Set());
   const optionsRef = useRef(options);
   optionsRef.current = options;
+
+  const notify = useCallback(() => {
+    listenersRef.current.forEach((listener) => listener());
+  }, []);
 
   const paint = useCallback(() => {
     const cam = cameraRef.current;
@@ -74,9 +83,11 @@ export function useCanvasCamera(
     if (world) world.style.transform = worldTransform(cam);
     const grid = gridRef.current;
     if (grid) {
-      const step = GRID_STEP * cam.zoom;
-      grid.style.backgroundSize = `${step}px ${step}px`;
-      grid.style.backgroundPosition = `${-cam.x * cam.zoom}px ${-cam.y * cam.zoom}px`;
+      const style = gridStyleFor(cam);
+      grid.style.backgroundImage = style.backgroundImage;
+      grid.style.backgroundSize = style.backgroundSize;
+      grid.style.backgroundPosition = style.backgroundPosition;
+      grid.style.opacity = String(style.opacity);
     }
   }, [worldRef, gridRef]);
 
@@ -106,8 +117,9 @@ export function useCanvasCamera(
         setZoomState(next.zoom);
       }
       scheduleSave();
+      notify();
     },
-    [paint, scheduleSave],
+    [paint, scheduleSave, notify],
   );
 
   const commitRef = useRef(commit);
@@ -316,7 +328,7 @@ export function useCanvasCamera(
     if (!viewport) return;
 
     const pointers = new Map<number, PointerSample>();
-    let mode: "idle" | "pan" | "pinch" = "idle";
+    let mode: "idle" | "card" | "pan" | "pinch" = "idle";
     let panPointer = -1;
     let panIsTouch = false;
     let lastPan: Point = { x: 0, y: 0 };
@@ -410,8 +422,24 @@ export function useCanvasCamera(
       const onCard =
         event.target instanceof Element &&
         event.target.closest("[data-card-id]") !== null;
+      // Alças/botões internos do card são donos do ponteiro (link/resize).
+      const onControl =
+        event.target instanceof Element &&
+        event.target.closest("button, a, input, textarea, select") !== null;
       const forcePan = spaceHeldRef.current || event.button === 1;
-      if (onCard && !forcePan) return;
+      if (onCard && onControl) return;
+      if (onCard && !forcePan) {
+        // Mouse: o card é dono do ponteiro (arrasta de imediato). Toque: o
+        // canvas é priorizado — só assume se o dedo andar antes do hold.
+        if (event.pointerType === "mouse") return;
+        mode = "card";
+        panPointer = event.pointerId;
+        panIsTouch = true;
+        lastPan = { x: event.clientX, y: event.clientY };
+        lastMoveTime = performance.now();
+        velocity = { x: 0, y: 0 };
+        return;
+      }
 
       mode = "pan";
       panPointer = event.pointerId;
@@ -447,7 +475,31 @@ export function useCanvasCamera(
         return;
       }
 
-      if (mode !== "pan" || event.pointerId !== panPointer) return;
+      if (mode === "card" && event.pointerId === panPointer) {
+        // Toque sobre um card: nada de pan até o dedo andar. Se andar antes
+        // do hold, o canvas assume (o card cancela por cancelOnMoveBeforeHold).
+        if (cardCaptureRef.current) return;
+        const moved = Math.hypot(
+          event.clientX - lastPan.x,
+          event.clientY - lastPan.y,
+        );
+        if (moved <= CARD_TAKEOVER_SLOP) return;
+        mode = "pan";
+        panPointer = event.pointerId;
+        lastPan = { x: event.clientX, y: event.clientY };
+        lastMoveTime = performance.now();
+        velocity = { x: 0, y: 0 };
+        return;
+      }
+
+      // Depois do pinch, `panPointer = -1`: qualquer dedo restante faz pan.
+      if (
+        mode !== "pan" ||
+        (panPointer !== -1 && event.pointerId !== panPointer)
+      ) {
+        return;
+      }
+      if (panPointer === -1) panPointer = event.pointerId;
       const now = performance.now();
       const dx = event.clientX - lastPan.x;
       const dy = event.clientY - lastPan.y;
@@ -483,6 +535,12 @@ export function useCanvasCamera(
         return;
       }
 
+      if (mode === "card" && panPointer === event.pointerId) {
+        mode = "idle";
+        panPointer = -1;
+        return;
+      }
+
       if (mode === "pan" && (panPointer === event.pointerId || panPointer === -1)) {
         mode = "idle";
         panPointer = -1;
@@ -513,12 +571,35 @@ export function useCanvasCamera(
       stopFling();
     };
 
+    /**
+     * O canvas é dono de todo toque fora de campos editáveis. Sem barrar o
+     * gesto nativo, o Chrome assume o primeiro move como rolagem e dispara
+     * `pointercancel` — o pan sobre um card morria no primeiro pixel.
+     */
+    const onTouchStart = (event: TouchEvent) => {
+      if (!event.cancelable) return;
+      const target =
+        event.target instanceof Element ? event.target : null;
+      if (
+        target?.closest(
+          "input, textarea, select, [contenteditable='true'], .ProseMirror",
+        )
+      ) {
+        return;
+      }
+      event.preventDefault();
+    };
+
+    viewport.addEventListener("touchstart", onTouchStart, {
+      passive: false,
+    });
     viewport.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointercancel", onPointerCancel);
     window.addEventListener("blur", onBlur);
     return () => {
+      viewport.removeEventListener("touchstart", onTouchStart);
       viewport.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
@@ -554,6 +635,31 @@ export function useCanvasCamera(
     commit({ ...DEFAULT_CAMERA });
   }, [commit]);
 
+  /** Centra a câmera num ponto do mundo, mantendo o zoom atual. */
+  const centerOn = useCallback(
+    (worldX: number, worldY: number) => {
+      const viewport = viewportRef.current;
+      if (!viewport) return;
+      const rect = viewport.getBoundingClientRect();
+      const cam = cameraRef.current;
+      commit({
+        x: worldX - rect.width / 2 / cam.zoom,
+        y: worldY - rect.height / 2 / cam.zoom,
+        zoom: cam.zoom,
+      });
+    },
+    [commit, viewportRef],
+  );
+
+  const subscribe = useCallback((listener: () => void) => {
+    listenersRef.current.add(listener);
+    return () => {
+      listenersRef.current.delete(listener);
+    };
+  }, []);
+
+  const getCamera = useCallback(() => cameraRef.current, []);
+
   /** Enquadra todos os retângulos do mundo no viewport. */
   const fitTo = useCallback(
     (rects: Iterable<WorldRect>) => {
@@ -580,13 +686,17 @@ export function useCanvasCamera(
     cameraRef,
     spaceHeldRef,
     pinchActiveRef,
+    cardCaptureRef,
     paint,
     zoomBy,
     setZoom,
     resetView,
+    centerOn,
     fitTo,
     panByScreen,
     clientToWorld,
+    subscribe,
+    getCamera,
   };
 }
 

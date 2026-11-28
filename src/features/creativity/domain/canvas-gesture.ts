@@ -6,7 +6,7 @@ export const DRAG_SLOP_PX = 6;
 /** Tempo parado (ms) até o toque virar hold (seleciona o card). */
 export const HOLD_MS = 300;
 
-export type GesturePoint = { x: number; y: number };
+export type GesturePoint = { x: number; y: number; shiftKey?: boolean };
 
 /** Evento mínimo que o tracker entende — sem DOM, para testar puro. */
 export type GestureEvent = GesturePoint & { pointerId: number };
@@ -39,13 +39,24 @@ export type GestureConfig = GestureHandlers & {
    * borda, região nativa) — descartar apagava o que o dedo já andou.
    */
   commitOnCancel?: boolean;
+  /**
+   * true (cards): movimento antes do hold cancela o gesto do card e entrega
+   * o ponteiro ao canvas. O canvas é sempre priorizado até o hold armar o
+   * node; sem isto, arrastar um card antes do hold moveria o card e o plano.
+   */
+  cancelOnMoveBeforeHold?: boolean;
 };
 
 export type GestureTracker = {
   start: (event: GestureEvent) => void;
   move: (event: GestureEvent) => void;
   end: (event: GestureEvent) => void;
-  cancel: () => void;
+  /**
+   * Encerra o gesto. `commit: false` descarta o arraste mesmo quando
+   * `commitOnCancel` está ligado — o pinch usa isso para não gravar um
+   * movimento que o usuário nem terminou.
+   */
+  cancel: (options?: { commit?: boolean }) => void;
 };
 
 type State = "idle" | "pending" | "hold" | "drag";
@@ -55,6 +66,7 @@ export function createGestureTracker(config: GestureConfig): GestureTracker {
   const slopPx = config.slopPx ?? DRAG_SLOP_PX;
   const lockAfterHold = config.lockAfterHold ?? true;
   const commitOnCancel = config.commitOnCancel ?? false;
+  const cancelOnMoveBeforeHold = config.cancelOnMoveBeforeHold ?? false;
   let state: State = "idle";
   let pointerId = -1;
   let start: GesturePoint | null = null;
@@ -98,6 +110,16 @@ export function createGestureTracker(config: GestureConfig): GestureTracker {
         // Movimento além do slop vira drag imediato (sem espera de 250ms).
         if (distance(event) <= slopPx) return;
         clearHold();
+        if (cancelOnMoveBeforeHold) {
+          // O canvas assume o ponteiro: o card não pode começar a arrastar
+          // antes do hold. Sem gesto de card, um tap também não dispara.
+          state = "idle";
+          pointerId = -1;
+          start = null;
+          last = null;
+          config.onDragCancel?.();
+          return;
+        }
         state = "drag";
         config.onDragStart?.({ x: event.x, y: event.y });
         return;
@@ -114,17 +136,24 @@ export function createGestureTracker(config: GestureConfig): GestureTracker {
     },
     end(event) {
       if (event.pointerId !== pointerId) return;
-      if (state === "pending") config.onTap?.({ x: event.x, y: event.y });
-      else if (state === "drag") config.onDragEnd?.({ x: event.x, y: event.y });
+      const point = {
+        x: event.x,
+        y: event.y,
+        ...(event.shiftKey ? { shiftKey: true } : {}),
+      };
+      if (state === "pending") config.onTap?.(point);
+      else if (state === "drag") config.onDragEnd?.(point);
       // Hold: up encerra sem ação — a seleção já foi feita no timer.
       reset();
     },
-    cancel() {
+    cancel(options) {
       if (state === "idle") return;
       if (state === "drag") {
         // Toque cancelado pelo navegador com o arraste já em curso: o dedo
-        // andou, então persiste o último ponto conhecido.
-        if (commitOnCancel && last) config.onDragEnd?.(last);
+        // andou, então persiste o último ponto conhecido. O pinch passa
+        // `commit: false` e descarta o movimento.
+        const commit = options?.commit ?? commitOnCancel;
+        if (commit && last) config.onDragEnd?.(last);
         else config.onDragCancel?.();
       }
       reset();

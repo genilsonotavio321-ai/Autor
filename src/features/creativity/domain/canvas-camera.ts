@@ -29,6 +29,48 @@ export const DEFAULT_CAMERA: Camera = { x: -48, y: -48, zoom: 1 };
 /** Passo da grade de pontos, em unidades do mundo. */
 export const GRID_STEP = 24;
 
+/** Passo visual mínimo da grade em px de tela (abaixo disso os pontos somem). */
+export const GRID_MIN_STEP_PX = 12;
+
+/**
+ * Ajusta um valor ao múltiplo de `step` mais próximo (snap à grade).
+ * Usado no drop do arraste: desktop com Shift, celular automático.
+ */
+export function snapToGrid(value: number, step = GRID_STEP): number {
+  if (!Number.isFinite(value) || !Number.isFinite(step) || step <= 0) {
+    return value;
+  }
+  return Math.round(value / step) * step;
+}
+
+/** Estilo derivado da grade para uma câmera (aplicado no DOM pelo `paint`). */
+export interface GridStyle {
+  backgroundImage: string;
+  backgroundSize: string;
+  backgroundPosition: string;
+  opacity: number;
+}
+
+/**
+ * Grade de pontos adaptativa: multiplica o passo do mundo (24 → 48 → 96…) até
+ * sobrar pelo menos {@link GRID_MIN_STEP_PX} px entre pontos na tela. Sem isso,
+ * no zoom afastado o passo visual cai a ~2 px e a malha vira uma mancha branca.
+ * O raio acompanha o zoom e a grade some suavemente abaixo de 0,5×.
+ */
+export function gridStyleFor(cam: Camera): GridStyle {
+  let worldStep = GRID_STEP;
+  while (worldStep * cam.zoom < GRID_MIN_STEP_PX) worldStep *= 2;
+  const screenStep = worldStep * cam.zoom;
+  const radius = Math.min(1.6, Math.max(0.6, 0.35 + cam.zoom * 0.75));
+  const opacity = cam.zoom < 0.5 ? Math.max(0.28, cam.zoom / 0.5) : 1;
+  return {
+    backgroundImage: `radial-gradient(circle, color-mix(in oklch, var(--muted-foreground) 35%, transparent) ${radius}px, transparent ${radius}px)`,
+    backgroundSize: `${screenStep}px ${screenStep}px`,
+    backgroundPosition: `${-cam.x * cam.zoom}px ${-cam.y * cam.zoom}px`,
+    opacity,
+  };
+}
+
 export function clampZoom(value: number): number {
   if (!Number.isFinite(value) || value <= 0) return 1;
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));

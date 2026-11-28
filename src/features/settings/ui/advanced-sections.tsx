@@ -192,6 +192,10 @@ export function CanvasSection() {
   const setCanvasButtonsHidden = useUiStore(
     (state) => state.setCanvasButtonsHidden,
   );
+  const canvasSnapToGrid = useUiStore((state) => state.canvasSnapToGrid);
+  const setCanvasSnapToGrid = useUiStore(
+    (state) => state.setCanvasSnapToGrid,
+  );
   const unblockCloseOnSave = useUiStore((state) => state.unblockCloseOnSave);
   const setUnblockCloseOnSave = useUiStore(
     (state) => state.setUnblockCloseOnSave,
@@ -221,6 +225,16 @@ export function CanvasSection() {
           id="canvas-buttons-hidden"
           checked={canvasButtonsHidden}
           onCheckedChange={setCanvasButtonsHidden}
+        />
+      </SettingRow>
+      <SettingRow
+        label="Encaixar cards na grade"
+        htmlFor="canvas-snap-to-grid"
+      >
+        <Switch
+          id="canvas-snap-to-grid"
+          checked={canvasSnapToGrid}
+          onCheckedChange={setCanvasSnapToGrid}
         />
       </SettingRow>
       <SettingRow

@@ -1289,6 +1289,63 @@ describe("canvas", () => {
     expect(discardCancel).toHaveBeenCalledTimes(1);
   });
 
+  it("cancel({ commit: false }) descarta o arraste mesmo com commitOnCancel", () => {
+    const onDragEnd = vi.fn();
+    const onDragCancel = vi.fn();
+    const tracker = createGestureTracker({
+      onDragEnd,
+      onDragCancel,
+      commitOnCancel: true,
+    });
+    tracker.start({ x: 0, y: 0, pointerId: 1 });
+    tracker.move({ x: 40, y: 12, pointerId: 1 });
+    tracker.cancel({ commit: false });
+    expect(onDragEnd).not.toHaveBeenCalled();
+    expect(onDragCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("move antes do hold cancela o card para o canvas assumir", () => {
+    const onDragStart = vi.fn();
+    const onDragCancel = vi.fn();
+    const onTap = vi.fn();
+    const tracker = createGestureTracker({
+      onDragStart,
+      onDragCancel,
+      onTap,
+      cancelOnMoveBeforeHold: true,
+    });
+    tracker.start({ x: 0, y: 0, pointerId: 1 });
+    tracker.move({ x: 20, y: 0, pointerId: 1 });
+    expect(onDragStart).not.toHaveBeenCalled();
+    expect(onDragCancel).toHaveBeenCalledTimes(1);
+    // Gesto encerrado: o tap do ponteiro não dispara depois.
+    tracker.end({ x: 20, y: 0, pointerId: 1 });
+    expect(onTap).not.toHaveBeenCalled();
+  });
+
+  it("hold selado com lockAfterHold=false arma o arraste do card", () => {
+    vi.useFakeTimers();
+    try {
+      const onHold = vi.fn();
+      const onDragStart = vi.fn();
+      const tracker = createGestureTracker({
+        onHold,
+        onDragStart,
+        holdMs: 500,
+        lockAfterHold: false,
+        cancelOnMoveBeforeHold: true,
+      });
+      tracker.start({ x: 0, y: 0, pointerId: 1 });
+      tracker.move({ x: 2, y: 0, pointerId: 1 });
+      vi.advanceTimersByTime(500);
+      expect(onHold).toHaveBeenCalledTimes(1);
+      tracker.move({ x: 40, y: 0, pointerId: 1 });
+      expect(onDragStart).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("arrasta o grupo, alinha cards e acha o card no ponto", () => {
     const card = (id: string, groupId?: string) => ({ id, groupId }) as never;
     const cards = [card("a", "g"), card("b", "g"), card("c")];

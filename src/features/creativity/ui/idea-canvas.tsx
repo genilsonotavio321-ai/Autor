@@ -22,6 +22,9 @@ import {
   Download,
   FolderOpen,
   Group,
+  ImageDown,
+  LayoutGrid,
+  Map as MapIcon,
   MapPin,
   Maximize,
   Menu,
@@ -102,6 +105,8 @@ import {
   distributeVertically,
   type LayoutMove,
 } from "../domain/canvas-layout";
+import { snapToGrid } from "../domain/canvas-camera";
+import { exportBoardPng } from "../domain/canvas-export";
 import { characterRepository } from "@/features/characters/infra/dexie-character-repository";
 import { sceneRepository } from "@/features/plot/infra/dexie-scene-repository";
 import { MentionSheet, type MentionSheetTarget } from "@/features/editor/ui/mention-sheet";
@@ -112,6 +117,7 @@ import { ideaCardRepository } from "../infra/dexie-idea-card-repository";
 import { ideaGroupRepository } from "../infra/dexie-idea-group-repository";
 
 import { CanvasBoard } from "./canvas-board";
+import { CanvasMinimap } from "./canvas-minimap";
 import { CardMenuButton } from "./card-menu-button";
 import {
   isCanvasBackground,
@@ -146,6 +152,17 @@ type MoveOp = {
   from: { x: number; y: number };
   to: { x: number; y: number };
 };
+
+/** Ambiente sem hover (celular/tablet): snap automático ao soltar. */
+function isTouchEnvironment(): boolean {
+  if (
+    typeof window === "undefined" ||
+    typeof window.matchMedia !== "function"
+  ) {
+    return false;
+  }
+  return window.matchMedia("(hover: none)").matches;
+}
 
 
 /** Board de cards com posição livre (x/y persistidos). */
@@ -218,6 +235,12 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
   const canvasButtonsHidden = useUiStore(
     (state) => state.canvasButtonsHidden,
   );
+  const canvasSnapToGrid = useUiStore((state) => state.canvasSnapToGrid);
+  const setCanvasSnapToGrid = useUiStore(
+    (state) => state.setCanvasSnapToGrid,
+  );
+  /** Minimapa: ligado por padrão em telas largas, alternável com M. */
+  const [minimapOpen, setMinimapOpen] = useState(false);
   /** Menu de contexto do card: abre segurando 0,8s sobre o node. */
   const [cardMenu, setCardMenu] = useState<{
     card: IdeaCard;
@@ -275,7 +298,9 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
   const camera = useCanvasCamera(boardRef, contentRef, gridRef, {
     storageKey: `canvas-camera:${projectId}`,
     onPinchStart: () => {
-      activeTrackerRef.current?.cancel();
+      // Pinch sempre dá zoom: descarta o arraste do card sem gravar e solta
+      // o bloqueio de pan para o dedo restante mover o plano.
+      activeTrackerRef.current?.cancel({ commit: false });
       gestureEndRef.current?.();
       setCardMenu(null);
     },
@@ -285,10 +310,14 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
     cameraRef,
     spaceHeldRef,
     pinchActiveRef,
+    cardCaptureRef,
     zoomBy,
     setZoom,
     fitTo,
+    centerOn,
     clientToWorld,
+    subscribe,
+    getCamera,
   } = camera;
 
   const hasCards = cards.length > 0;
@@ -471,8 +500,20 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
         setSelection(new Set());
       }
     };
+    // Toque não gera `mousedown` depois do preventDefault do gesto: limpar a
+    // seleção precisa do pointerdown para o fundo responder no celular.
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType !== "touch") return;
+      if (selectMode) return;
+      if (!isCanvasBackground(event.target)) return;
+      setSelection(new Set());
+    };
     board.addEventListener("mousedown", onMouseDown);
-    return () => board.removeEventListener("mousedown", onMouseDown);
+    board.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      board.removeEventListener("mousedown", onMouseDown);
+      board.removeEventListener("pointerdown", onPointerDown);
+    };
     // Re-anexa com cards/rects frescos: o marquee precisa dos rects atuais.
   }, [hasCards, rects, selectMode, clientToWorld]);
 
@@ -543,9 +584,20 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
     if (!startWorld || ids.length === 0) return;
     // Delta no mundo: o ponto de tela passa pela câmera atual dos dois lados.
     const endWorld = clientToWorld(point.x, point.y);
-    const dx = endWorld.x - startWorld.x;
-    const dy = endWorld.y - startWorld.y;
+    let dx = endWorld.x - startWorld.x;
+    let dy = endWorld.y - startWorld.y;
     if (dx === 0 && dy === 0) return;
+    // Snap à grade: desktop só com Shift no drop; celular automático. O
+    // deslocamento é aplicado a todos os ids para preservar o grupo.
+    if (canvasSnapToGrid && (point.shiftKey || isTouchEnvironment())) {
+      const anchor = displayCards.find((item) => item.id === ids[0]);
+      if (anchor) {
+        const snappedX = snapToGrid(anchor.x + dx);
+        const snappedY = snapToGrid(anchor.y + dy);
+        dx = snappedX - anchor.x;
+        dy = snappedY - anchor.y;
+      }
+    }
     const ops: MoveOp[] = [];
     const targets: Record<EntityId, { x: number; y: number }> = {};
     for (const id of ids) {
@@ -702,12 +754,24 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
     const startX = event.clientX;
     const startY = event.clientY;
     const multi = event.ctrlKey || event.metaKey || event.shiftKey;
+    const isTouch = event.pointerType !== "mouse";
+    const isSelected = selection.has(card.id);
     const tracker = createGestureTracker({
-      holdMs: 800,
+      // Toque: card selecionado arma o movimento com 0,5s; não selecionado
+      // abre o menu com 0,8s. Mouse mantém o menu em 0,8s.
+      holdMs: isTouch && isSelected ? 500 : 800,
+      // Toque selecionado: o hold trava o canvas e libera o arraste do card.
+      lockAfterHold: isTouch ? !isSelected : true,
+      // Toque: arrastar antes do hold entrega o ponteiro ao canvas (pan).
+      cancelOnMoveBeforeHold: isTouch,
       // Toque cancelado pelo navegador não perde o que já andou.
       commitOnCancel: true,
       onTap: () => handleCardTap(card, multi),
-      onHold: (point) => setCardMenu({ card, x: point.x, y: point.y }),
+      onHold: (point) => {
+        // Hold armado: o card é dono do ponteiro; a câmera não dá pan.
+        if (isTouch) cardCaptureRef.current = true;
+        if (!isSelected) setCardMenu({ card, x: point.x, y: point.y });
+      },
       onDragStart: () => {
         // Grab no node: arrastar um card não selecionado seleciona e move
         // (o pan do plano ficou só para o fundo, Espaço e dois dedos).
@@ -759,6 +823,7 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
         x: up.clientX,
         y: up.clientY,
         pointerId: up.pointerId,
+        shiftKey: up.shiftKey,
       });
       gestureEndRef.current?.();
     };
@@ -779,6 +844,8 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
       gestureActiveRef.current = false;
       activeTrackerRef.current = null;
       gestureEndRef.current = null;
+      // Fim do gesto: o canvas volta a poder dar pan a partir de um card.
+      cardCaptureRef.current = false;
       dragIdsRef.current = [];
       setDragDelta(null);
     };
@@ -823,9 +890,8 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
     if (!targetId || targetId === fromId) return;
     try {
       await ideaCardRepository.link(fromId, targetId);
-
     } catch {
-
+      // Cards removidos entre o início e o fim do gesto: sem link, sem ruído.
     }
   }
 
@@ -1270,6 +1336,81 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
     }
   }
 
+  /** Exporta o quadro inteiro em PNG (padding 48, escala 2×). */
+  async function exportPng() {
+    const content = contentRef.current;
+    const board = boardRef.current;
+    if (!content || !board || cards.length === 0) return;
+    // A seleção não vai para a imagem: limpa antes do snapshot.
+    setSelection(new Set());
+    setCardMenu(null);
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => resolve()),
+    );
+    await exportBoardPng(content, Object.values(rects), {
+      name: `canvas-${projectId}`,
+      background: getComputedStyle(board).backgroundColor,
+    });
+  }
+
+  // Ações dos atalhos: sempre a versão do render atual (sem listener velho).
+  const shortcutActionsRef = useRef<{
+    createCard: () => void;
+    fit: () => void;
+    exportPng: () => void;
+  }>({
+    createCard: () => undefined,
+    fit: () => undefined,
+    exportPng: () => undefined,
+  });
+  shortcutActionsRef.current = {
+    createCard: () => void createCard(),
+    fit: () => {
+      if (cards.length > 0) fitTo(Object.values(rects));
+    },
+    exportPng: () => void exportPng(),
+  };
+
+  // Atalhos do canvas: N, F, G, M, P. Zoom e Espaço ficam na câmera.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const element = event.target as HTMLElement | null;
+      if (
+        element &&
+        (element.isContentEditable ||
+          ["INPUT", "TEXTAREA", "SELECT"].includes(element.tagName))
+      ) {
+        return;
+      }
+      // A paleta de comandos mantém um dialog oculto no DOM: bloquear só por
+      // existirem mataria os atalhos. Só um dialog visível conta.
+      const dialogOpen = Array.from(
+        document.querySelectorAll("[role='dialog']"),
+      ).some((node) => node.getClientRects().length > 0);
+      if (dialogOpen) return;
+      const key = event.key.toLowerCase();
+      if (key === "n") {
+        event.preventDefault();
+        shortcutActionsRef.current.createCard();
+      } else if (key === "f") {
+        event.preventDefault();
+        shortcutActionsRef.current.fit();
+      } else if (key === "g") {
+        event.preventDefault();
+        setCanvasSnapToGrid(!canvasSnapToGrid);
+      } else if (key === "m") {
+        event.preventDefault();
+        setMinimapOpen((open) => !open);
+      } else if (key === "p") {
+        event.preventDefault();
+        shortcutActionsRef.current.exportPng();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [canvasSnapToGrid, setCanvasSnapToGrid]);
+
   return (
     <div className="relative flex h-full flex-col">
       <CanvasBoard
@@ -1368,6 +1509,22 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
             </DropdownMenuItem>
             <DropdownMenuItem onClick={() => setZoom(1)}>
               <ZoomIn aria-hidden className="size-4" /> Zoom 100%
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={cards.length === 0}
+              onClick={() => void exportPng()}
+            >
+              <ImageDown aria-hidden className="size-4" /> Exportar PNG
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => setMinimapOpen((open) => !open)}>
+              <MapIcon aria-hidden className="size-4" /> Minimapa
+              {minimapOpen ? " (ligado)" : ""}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => setCanvasSnapToGrid(!canvasSnapToGrid)}
+            >
+              <LayoutGrid aria-hidden className="size-4" /> Encaixar na grade
+              {canvasSnapToGrid ? " (ligado)" : ""}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
@@ -1599,6 +1756,15 @@ export function IdeaCanvas({ projectId, chapters }: IdeaCanvasProps) {
           </>
         ) : null}
       </div>
+      {minimapOpen ? (
+        <CanvasMinimap
+          boardRef={boardRef}
+          rects={rects}
+          subscribe={subscribe}
+          getCamera={getCamera}
+          onNavigate={centerOn}
+        />
+      ) : null}
       {cardMenu ? (
         <div
           data-card-menu

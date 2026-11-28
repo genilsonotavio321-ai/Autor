@@ -109,4 +109,11 @@ export const SHORTCUTS = [
     keys: "Espaço + Setas",
     action: "Reordenar capítulos, cenas, beats e cards (teclado)",
   },
+  { keys: "Space + arraste", action: "Mover o canvas (pan)" },
+  { keys: "N", action: "Nova ideia no canvas" },
+  { keys: "F", action: "Enquadrar tudo no canvas" },
+  { keys: "G", action: "Ligar/desligar encaixe na grade" },
+  { keys: "M", action: "Mostrar/ocultar o minimapa" },
+  { keys: "P", action: "Exportar o quadro em PNG" },
+  { keys: "0 / + / -", action: "Zoom no canvas (100% e passos)" },
 ];

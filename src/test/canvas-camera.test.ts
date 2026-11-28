@@ -2,13 +2,16 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEFAULT_CAMERA,
+  GRID_MIN_STEP_PX,
   MAX_ZOOM,
   MIN_ZOOM,
   boundsOf,
   clampZoom,
   fitBounds,
+  gridStyleFor,
   panScreen,
   screenToWorld,
+  snapToGrid,
   visibleWorldRect,
   wheelDeltaToPixels,
   worldToScreen,
@@ -96,5 +99,34 @@ describe("canvas-camera", () => {
     expect(worldTransform(DEFAULT_CAMERA)).toBe(
       "translate3d(48px, 48px, 0) scale(1)",
     );
+  });
+
+  it("grade adapta o passo para não virar mancha no zoom afastado", () => {
+    // Zoom normal: passo do mundo 24.
+    const normal = gridStyleFor({ x: 0, y: 0, zoom: 1 });
+    expect(normal.backgroundSize).toBe("24px 24px");
+    expect(normal.opacity).toBe(1);
+
+    // Zoom mínimo: o passo dobra até sobrar >= 12px na tela.
+    const far = gridStyleFor({ x: 0, y: 0, zoom: MIN_ZOOM });
+    const step = Number.parseFloat(far.backgroundSize);
+    expect(step).toBeGreaterThanOrEqual(GRID_MIN_STEP_PX);
+    // 24 × 2 × 2 × 2 = 192 no mundo → 19,2 px de tela em 0,1×.
+    expect(step).toBeCloseTo(19.2);
+    // Abaixo de 0,5× a grade esmaece.
+    expect(far.opacity).toBeLessThan(1);
+    expect(far.opacity).toBeGreaterThan(0.2);
+  });
+
+  it("snap ajusta ao múltiplo de 24 mais próximo", () => {
+    expect(snapToGrid(0)).toBe(0);
+    expect(snapToGrid(11)).toBe(0);
+    expect(snapToGrid(13)).toBe(24);
+    expect(snapToGrid(-11)).toBe(-0);
+    expect(snapToGrid(100)).toBe(96);
+    expect(snapToGrid(37, 48)).toBe(48);
+    // Valores inválidos voltam intactos.
+    expect(snapToGrid(Number.NaN)).toBeNaN();
+    expect(snapToGrid(10, 0)).toBe(10);
   });
 });

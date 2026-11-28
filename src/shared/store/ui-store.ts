@@ -146,6 +146,8 @@ interface UiState {
   unblockCloseOnSave: boolean;
   /** Canvas: oculta os botões flutuantes (desfazer/refazer/zoom ficam no menu). */
   canvasButtonsHidden: boolean;
+  /** Canvas: encaixa cards na grade ao soltar (desktop Shift, celular auto). */
+  canvasSnapToGrid: boolean;
   /** Tempo que um item fica na lixeira antes de ser apagado de vez. */
   trashRetentionMs: number;
   /** Motor de escrita: detecção determinística e ghost por recombinação. */
@@ -159,6 +161,7 @@ interface UiState {
   setGhostEnabled: (enabled: boolean) => void;
   setEngineLanguageOverride: (chapterId: string, language?: "pt-BR" | "en") => void;
   setCanvasButtonsHidden: (enabled: boolean) => void;
+  setCanvasSnapToGrid: (enabled: boolean) => void;
   setTrashRetentionMs: (value: number) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSidebar: () => void;
@@ -259,6 +262,7 @@ export const useUiStore = create<UiState>()(
       promptCustomWeight: 0.5,
       unblockCloseOnSave: true,
       canvasButtonsHidden: false,
+      canvasSnapToGrid: true,
       trashRetentionMs: DEFAULT_TRASH_RETENTION_MS,
       engineEnabled: true,
       engineFindingsVisible: true,
@@ -347,6 +351,8 @@ export const useUiStore = create<UiState>()(
         set({ unblockCloseOnSave: enabled }),
       setCanvasButtonsHidden: (enabled) =>
         set({ canvasButtonsHidden: enabled }),
+      setCanvasSnapToGrid: (enabled) =>
+        set({ canvasSnapToGrid: enabled }),
       setTrashRetentionMs: (value) => {
         const valid = TRASH_RETENTION_OPTIONS.find(
           (option) => option.value === value,
@@ -403,6 +409,7 @@ export const useUiStore = create<UiState>()(
         promptCustomWeight: state.promptCustomWeight,
         unblockCloseOnSave: state.unblockCloseOnSave,
         canvasButtonsHidden: state.canvasButtonsHidden,
+        canvasSnapToGrid: state.canvasSnapToGrid,
         trashRetentionMs: state.trashRetentionMs,
         engineEnabled: state.engineEnabled,
         engineFindingsVisible: state.engineFindingsVisible,

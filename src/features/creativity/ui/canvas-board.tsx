@@ -101,6 +101,7 @@ export function CanvasBoard({
           mundo. O transform é escrito pelo hook da câmera (sem re-render). */}
       <div
         ref={contentRef}
+        data-slot="canvas-world"
         className="absolute top-0 left-0 h-0 w-0"
         style={{ transformOrigin: "0 0", willChange: "transform" }}
       >

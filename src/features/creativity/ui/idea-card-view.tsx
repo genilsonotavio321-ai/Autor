@@ -240,6 +240,7 @@ export function IdeaCardView({
             <button
               key={side}
               type="button"
+              data-export-ignore
               aria-label={`Conectar ${card.title} pelo ${LINK_SIDE_LABEL[side]}`}
               onPointerDown={onLinkHandleDown}
               style={{
@@ -253,6 +254,7 @@ export function IdeaCardView({
           ))}
           <button
             type="button"
+            data-export-ignore
             aria-label={`Redimensionar ${card.title}`}
             onPointerDown={onResizeHandleDown}
             className={`absolute -right-1.5 -bottom-1.5 z-10 size-4 cursor-nwse-resize touch-none rounded-bl-md border-r-2 border-b-2 border-muted-foreground/50 bg-card transition-none ${selected ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"}`}
